@@ -3,12 +3,14 @@ import io
 import re
 from datetime import date, datetime, timezone
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import and_, func, inspect, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from .database import Base, SessionLocal, engine, get_db
+from .auth import require_admin, router as auth_router
+from .member import router as member_router
 from .models import (
     Address,
     Email,
@@ -41,6 +43,9 @@ from .serializers import household_summary, note_summary, person_detail, person_
 
 
 app = FastAPI(title="People Management API", version="1.0.0")
+app.include_router(auth_router, prefix="/api")
+app.include_router(member_router, prefix="/api")
+staff_api = APIRouter(dependencies=[Depends(require_admin)])
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -140,6 +145,15 @@ def default_org(db: Session):
 def initialize_database():
     Base.metadata.create_all(bind=engine)
     if engine.dialect.name == "sqlite":
+        auth_user_columns = {column["name"] for column in inspect(engine).get_columns("auth_users")}
+        with engine.begin() as connection:
+            if "person_id" not in auth_user_columns:
+                connection.exec_driver_sql(
+                    "ALTER TABLE auth_users ADD COLUMN person_id INTEGER REFERENCES people(id) ON DELETE SET NULL"
+                )
+            connection.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS ix_auth_users_person_id ON auth_users (person_id)"
+            )
         form_columns = {column["name"] for column in inspect(engine).get_columns("forms")}
         form_column_definitions = {
             "archived_at": "DATETIME",
@@ -171,7 +185,7 @@ def health():
     return {"status": "ok"}
 
 
-@app.get("/api/dashboard")
+@staff_api.get("/api/dashboard")
 def dashboard(db: Session = Depends(get_db)):
     active_people = db.scalar(select(func.count(Person.id)).where(
         Person.organization_id == ORG_ID,
@@ -257,7 +271,7 @@ def dashboard(db: Session = Depends(get_db)):
     }
 
 
-@app.get("/api/people")
+@staff_api.get("/api/people")
 def list_people(
     search: str = Query(default="", max_length=120),
     status: str = Query(default="active", pattern="^(active|inactive|all)$"),
@@ -334,7 +348,7 @@ def list_people(
     return {"count": len(people), "people": [person_summary(person) for person in people]}
 
 
-@app.post("/api/people", status_code=201)
+@staff_api.post("/api/people", status_code=201)
 def create_person(payload: PersonCreate, db: Session = Depends(get_db)):
     if payload.status not in {"active", "inactive"}:
         raise HTTPException(status_code=422, detail="Status must be active or inactive")
@@ -363,12 +377,12 @@ def create_person(payload: PersonCreate, db: Session = Depends(get_db)):
     return person_detail(find_person(db, person.id))
 
 
-@app.get("/api/people/{person_id:int}")
+@staff_api.get("/api/people/{person_id:int}")
 def get_person(person_id: int, db: Session = Depends(get_db)):
     return person_detail(find_person(db, person_id))
 
 
-@app.patch("/api/people/{person_id:int}")
+@staff_api.patch("/api/people/{person_id:int}")
 def update_person(person_id: int, payload: PersonUpdate, db: Session = Depends(get_db)):
     person = find_person(db, person_id)
     values = payload.model_dump(exclude_unset=True)
@@ -409,7 +423,7 @@ def update_person(person_id: int, payload: PersonUpdate, db: Session = Depends(g
     return person_detail(find_person(db, person.id))
 
 
-@app.delete("/api/people/{person_id:int}", status_code=204)
+@staff_api.delete("/api/people/{person_id:int}", status_code=204)
 def archive_person(person_id: int, db: Session = Depends(get_db)):
     person = find_person(db, person_id)
     person.status = "inactive"
@@ -417,13 +431,13 @@ def archive_person(person_id: int, db: Session = Depends(get_db)):
     return Response(status_code=204)
 
 
-@app.get("/api/people/{person_id:int}/notes")
+@staff_api.get("/api/people/{person_id:int}/notes")
 def list_notes(person_id: int, db: Session = Depends(get_db)):
     person = find_person(db, person_id)
     return [note_summary(note) for note in sorted(person.notes, key=lambda note: note.created_at, reverse=True)]
 
 
-@app.post("/api/people/{person_id:int}/notes", status_code=201)
+@staff_api.post("/api/people/{person_id:int}/notes", status_code=201)
 def create_note(person_id: int, payload: NoteCreate, db: Session = Depends(get_db)):
     person = find_person(db, person_id)
     category = db.scalar(select(NoteCategory).where(
@@ -441,7 +455,7 @@ def create_note(person_id: int, payload: NoteCreate, db: Session = Depends(get_d
     return note_summary(note)
 
 
-@app.get("/api/households")
+@staff_api.get("/api/households")
 def list_households(search: str = Query(default="", max_length=120), db: Session = Depends(get_db)):
     query = select(Household).options(
         selectinload(Household.memberships).selectinload(HouseholdMembership.person).selectinload(Person.emails),
@@ -456,7 +470,7 @@ def list_households(search: str = Query(default="", max_length=120), db: Session
     return [household_summary(household) for household in households]
 
 
-@app.post("/api/households", status_code=201)
+@staff_api.post("/api/households", status_code=201)
 def create_household(payload: HouseholdCreate, db: Session = Depends(get_db)):
     household = Household(organization_id=ORG_ID, name=payload.name.strip())
     db.add(household)
@@ -661,7 +675,7 @@ def saved_list_rule_expression(rule: SavedListCondition):
     raise HTTPException(status_code=422, detail="Unsupported list rule")
 
 
-@app.post("/api/lists/preview")
+@staff_api.post("/api/lists/preview")
 def preview_saved_list(payload: SavedListCriteria, db: Session = Depends(get_db)):
     query = select(func.count(Person.id)).where(
         Person.organization_id == ORG_ID,
@@ -684,7 +698,7 @@ def preview_saved_list(payload: SavedListCriteria, db: Session = Depends(get_db)
     return {"count": db.scalar(query) or 0}
 
 
-@app.get("/api/lists")
+@staff_api.get("/api/lists")
 def list_saved_lists(db: Session = Depends(get_db)):
     items = db.scalars(select(SavedList).where(SavedList.organization_id == ORG_ID).order_by(SavedList.name)).all()
     return [{
@@ -698,7 +712,7 @@ def list_saved_lists(db: Session = Depends(get_db)):
     } for item in items]
 
 
-@app.post("/api/lists", status_code=201)
+@staff_api.post("/api/lists", status_code=201)
 def create_saved_list(payload: SavedListCreate, db: Session = Depends(get_db)):
     item = SavedList(
         organization_id=ORG_ID,
@@ -723,7 +737,7 @@ def create_saved_list(payload: SavedListCreate, db: Session = Depends(get_db)):
     }
 
 
-@app.get("/api/forms")
+@staff_api.get("/api/forms")
 def list_forms(
     search: str = Query(default="", max_length=120),
     status: str = Query(default="open", pattern="^(open|closed|archived|deleted|all)$"),
@@ -758,7 +772,7 @@ def list_forms(
     ]
 
 
-@app.get("/api/forms/{form_id}")
+@staff_api.get("/api/forms/{form_id}")
 def get_form(form_id: int, db: Session = Depends(get_db)):
     item = db.scalar(select(Form).where(Form.id == form_id, Form.organization_id == ORG_ID))
     if item is None:
@@ -789,7 +803,7 @@ def get_form(form_id: int, db: Session = Depends(get_db)):
     }
 
 
-@app.patch("/api/forms/{form_id}/status")
+@staff_api.patch("/api/forms/{form_id}/status")
 def update_form_status(form_id: int, payload: FormStatusUpdate, db: Session = Depends(get_db)):
     item = db.scalar(select(Form).where(Form.id == form_id, Form.organization_id == ORG_ID))
     if item is None:
@@ -804,7 +818,7 @@ def update_form_status(form_id: int, payload: FormStatusUpdate, db: Session = De
     return {"id": item.id, "active": item.active, "archived_at": item.archived_at, "deleted_at": item.deleted_at}
 
 
-@app.post("/api/forms", status_code=201)
+@staff_api.post("/api/forms", status_code=201)
 def create_form(payload: FormCreate, db: Session = Depends(get_db)):
     base_slug = re.sub(r"[^a-z0-9]+", "-", payload.name.strip().lower()).strip("-") or "form"
     slug = base_slug
@@ -863,13 +877,13 @@ def create_form(payload: FormCreate, db: Session = Depends(get_db)):
     }
 
 
-@app.get("/api/workflows")
+@staff_api.get("/api/workflows")
 def list_workflows(db: Session = Depends(get_db)):
     items = db.scalars(select(Workflow).where(Workflow.organization_id == ORG_ID).order_by(Workflow.name)).all()
     return [{"id": item.id, "name": item.name, "category": item.category} for item in items]
 
 
-@app.post("/api/workflows", status_code=201)
+@staff_api.post("/api/workflows", status_code=201)
 def create_workflow(payload: NamedResourceCreate, db: Session = Depends(get_db)):
     item = Workflow(organization_id=ORG_ID, name=payload.name.strip(), category=payload.category)
     db.add(item)
@@ -878,7 +892,7 @@ def create_workflow(payload: NamedResourceCreate, db: Session = Depends(get_db))
     return {"id": item.id, "name": item.name, "category": item.category}
 
 
-@app.get("/api/people/export.csv")
+@staff_api.get("/api/people/export.csv")
 def export_people(db: Session = Depends(get_db)):
     people = db.scalars(load_person_query().where(
         Person.organization_id == ORG_ID,
@@ -903,6 +917,9 @@ def export_people(db: Session = Depends(get_db)):
         media_type="text/csv",
         headers={"Content-Disposition": 'attachment; filename="people.csv"'},
     )
+
+
+app.include_router(staff_api)
 
 
 if __name__ == "__main__":

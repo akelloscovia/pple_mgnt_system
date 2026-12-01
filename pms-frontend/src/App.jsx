@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, jsonBody } from "./api.js";
+import PublishingDashboard from "./PublishingDashboard.jsx";
 
 const navigation = [
   { id: "overview", label: "Overview", glyph: "◫" },
@@ -7,6 +8,17 @@ const navigation = [
   { id: "workflows", label: "Workflows", glyph: "⇢" },
   { id: "forms", label: "Forms", glyph: "▤" },
   { id: "people", label: "People", glyph: "♧" },
+];
+
+const listRuleSubjects = [
+  { value: "calendar", label: "Calendar", unavailable: true },
+  { value: "check_ins", label: "Check-Ins", unavailable: true },
+  { value: "giving", label: "Giving", unavailable: true },
+  { value: "groups", label: "Groups", unavailable: true },
+  { value: "people", label: "People" },
+  { value: "publishing", label: "Publishing", unavailable: true },
+  { value: "registrations", label: "Registrations", unavailable: true },
+  { value: "services", label: "Services", unavailable: true },
 ];
 
 const listRuleFields = [
@@ -102,6 +114,13 @@ function formatDate(value) {
   });
 }
 
+function formatNumericDate(value) {
+  if (!value) return "—";
+  const date = new Date(`${value.slice(0, 10)}T12:00:00`);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleDateString("en-US", { month: "numeric", day: "numeric", year: "numeric" });
+}
+
 function formatRelativeDate(value) {
   if (!value) return "—";
   const timestamp = new Date(value).getTime();
@@ -160,6 +179,80 @@ function Modal({ title, onClose, children, wide = false }) {
 }
 
 function App() {
+  const searchParams = new URLSearchParams(window.location.search);
+  if (window.location.pathname.startsWith("/church-center/")) return <ChurchCenterPublicPage />;
+  if (window.location.pathname.startsWith("/people/forms/")) return <ChurchCenterPublicFormPage />;
+  return <StaffAccessGate>
+    {searchParams.get("churchCenter") === "analytics"
+      ? <PublishingDashboard initialDashboardTab="analytics" formPath={searchParams.get("formPath") || ""} />
+      : searchParams.get("churchCenter") === "publishing"
+        ? <PublishingDashboard />
+        : <ManagementApp />}
+  </StaffAccessGate>;
+}
+
+function StaffAccessGate({ children }) {
+  const [session, setSession] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    api("/auth/me")
+      .then((result) => {
+        if (active) setSession(result);
+      })
+      .catch((reason) => {
+        if (active) setError(reason.message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, []);
+
+  async function signOut() {
+    setError("");
+    try {
+      await api("/auth/logout", { method: "POST" });
+      setSession({ authenticated: false });
+    } catch (reason) {
+      setError(reason.message);
+    }
+  }
+
+  if (loading) {
+    return <main className="staff-access-gate"><p>Checking staff access…</p></main>;
+  }
+  if (error) {
+    return <main className="staff-access-gate">
+      <h1>Unable to check access</h1>
+      <p role="alert">{error}</p>
+      <button type="button" onClick={() => window.location.reload()}>Try again</button>
+    </main>;
+  }
+  if (!session?.authenticated) {
+    const next = encodeURIComponent(`${window.location.pathname}${window.location.search}`);
+    return <main className="staff-access-gate">
+      <h1>Staff sign-in required</h1>
+      <p>Sign in with an email approved for staff access to open the People Management application.</p>
+      <a className="staff-access-primary" href={`/church-center/login?next=${next}`}>Continue with email</a>
+      <a href="/church-center/announcements">Visit Church Center</a>
+    </main>;
+  }
+  if (session.user?.role !== "admin") {
+    return <main className="staff-access-gate">
+      <h1>Staff access required</h1>
+      <p>This account can view its member profile but is not approved for staff access.</p>
+      <a className="staff-access-primary" href="/church-center/profile">Open my profile</a>
+      <button type="button" onClick={signOut}>Sign out</button>
+      {error && <p role="alert">{error}</p>}
+    </main>;
+  }
+  return children;
+}
+
+function ManagementApp() {
   const [page, setPage] = useState("overview");
   const [peopleTab, setPeopleTab] = useState("people");
   const [personId, setPersonId] = useState(null);
@@ -361,6 +454,42 @@ function App() {
       fields: [],
     });
   };
+  async function duplicateForm(form) {
+    setBusy(true);
+    setError("");
+    try {
+      const formDetails = await api(`/forms/${form.id}`);
+      setFormsSpamView(false);
+      setFormDraft({
+        ...formDetails,
+        id: undefined,
+        name: `${formDetails.name} (Copy)`,
+        description: formDetails.description || "",
+        category: formDetails.category || "",
+        active: true,
+        archived: false,
+        fields: formDetails.fields.map((field) => ({
+          ...field,
+          id: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          settings: { ...field.settings },
+        })),
+      });
+    } catch (reason) {
+      showError(reason);
+    } finally {
+      setBusy(false);
+    }
+  }
+  function prepareChurchCenterPreview(draft, previewKey) {
+    try {
+      window.localStorage.setItem(`pms-church-center-preview-${previewKey}`, JSON.stringify(draft));
+      setError("");
+      return true;
+    } catch (reason) {
+      setError(`Unable to save a local preview: ${reason.message || "browser storage is unavailable."}`);
+      return false;
+    }
+  }
   const startNewList = () => {
     setListDraft({ name: "Untitled list", rules: [], match_mode: "all", include_inactive: false });
   };
@@ -570,7 +699,7 @@ function App() {
   }, [page, peopleTab, person]);
 
   return (
-    <div className={`app-shell${listDraft ? " list-builder-open" : ""}${page === "overview" ? " overview-open" : ""}`}>
+    <div className={`app-shell${listDraft ? " list-builder-open" : ""}${page === "overview" ? " overview-open" : ""}${page === "lists" && !listDraft ? " lists-open" : ""}${page === "forms" && !formDraft ? " forms-open" : ""}`}>
       <header className="topbar">
         <button className="brand" onClick={() => goTo("overview")} aria-label="Go to overview">
           <span className="brand-mark">✳</span><span>community<span className="brand-sub">PEOPLE</span></span>
@@ -589,8 +718,8 @@ function App() {
         </div>
       </header>
 
-      <main className={`main-panel${listDraft ? " main-panel-list-builder" : ""}${page === "overview" ? " main-panel-overview" : ""}`}>
-        {!formDraft && !listDraft && page !== "workflows" && <div className={`page-heading${page === "overview" ? " overview-page-heading" : ""}`}>
+      <main className={`main-panel${listDraft ? " main-panel-list-builder" : ""}${page === "overview" ? " main-panel-overview" : ""}${page === "lists" && !listDraft ? " main-panel-lists" : ""}${page === "forms" && !formDraft ? " main-panel-forms" : ""}`}>
+        {!formDraft && !listDraft && page !== "workflows" && page !== "lists" && page !== "forms" && <div className={`page-heading${page === "overview" ? " overview-page-heading" : ""}`}>
           <div>
             {person && <button className="back-link" onClick={() => setPersonId(null)}>← Back to people</button>}
             <h1>{pageTitle}</h1>
@@ -610,11 +739,6 @@ function App() {
               <button className="button button-outline" onClick={() => setFormsSpamView(true)}>Spam submissions</button>
               <button className="button button-primary" onClick={startNewForm}>＋ New form</button>
             </div>
-          )}
-          {page === "lists" && (
-            <button className="button button-primary" onClick={startNewList}>
-              ＋ New list
-            </button>
           )}
         </div>}
 
@@ -691,14 +815,14 @@ function App() {
         )}
         {page === "people" && person && <PersonProfile person={person} activeTab={profileTab} onTab={setProfileTab} onEdit={() => setModal({ type: "person", person })} onAddNote={() => setModal({ type: "note" })} onArchive={archivePerson} busy={busy} />}
         {page === "forms" && (formDraft
-          ? <FormBuilder draft={formDraft} onChange={setFormDraft} onSave={saveFormDraft} onCancel={cancelFormBuilder} onDelete={deleteFormDraft} busy={busy} />
-          : <FormsPage forms={resources} spamView={formsSpamView} onSpamView={setFormsSpamView} onNewForm={startNewForm} onStatusChange={changeFormStatus} />)}
+          ? <FormBuilder draft={formDraft} onChange={setFormDraft} onSave={saveFormDraft} onCancel={cancelFormBuilder} onDelete={deleteFormDraft} onPreparePreview={prepareChurchCenterPreview} busy={busy} />
+          : <FormsPage forms={resources} spamView={formsSpamView} onSpamView={setFormsSpamView} onNewForm={startNewForm} onDuplicateForm={duplicateForm} onStatusChange={changeFormStatus} />)}
         {page === "lists" && (listDraft
           ? <ListBuilder draft={listDraft} onChange={setListDraft} onSave={saveListDraft} onCancel={cancelListBuilder} busy={busy} />
-          : <ResourcePage page="lists" resources={resources} onNewList={startNewList} />)}
+          : <ListsPage resources={resources} onNewList={startNewList} />)}
         {page === "workflows" && <WorkflowsPage resources={resources} onNewWorkflow={() => setModal({ type: "resource" })} />}
       </main>
-      {!formDraft && !listDraft && <footer className={`footer${page === "overview" ? " overview-footer" : ""}`}><span>Community People</span><span>People care starts with knowing names.</span></footer>}
+      {!formDraft && !listDraft && page !== "lists" && page !== "forms" && <footer className={`footer${page === "overview" ? " overview-footer" : ""}`}><span>Community People</span><span>People care starts with knowing names.</span></footer>}
 
       {modal?.type === "person" && <PersonModal person={modal.person} onClose={() => setModal(null)} onSubmit={submitPerson} busy={busy} />}
       {modal?.type === "note" && <NoteModal onClose={() => setModal(null)} onSubmit={submitNote} busy={busy} />}
@@ -854,14 +978,19 @@ function Overview({ dashboard, onPerson, onAddPerson, onWorkflows }) {
             <section className="overview-widget-section">
               <h2>Recently created profiles</h2>
               <div className="overview-widget recent-profiles-widget">
-                {dashboard.recent_people.length ? dashboard.recent_people.map((item) => (
-                  <button className="overview-profile-row" key={item.id} onClick={() => onPerson(item.id)}>
-                    <Avatar name={item.full_name} small />
-                    <span className="overview-profile-name">{item.full_name}<small>{item.membership_type || "Profile created"}</small></span>
-                    <time className="overview-profile-date" dateTime={item.created_at || ""}>{formatRelativeDate(item.created_at)}</time>
-                  </button>
-                )) : <div className="overview-empty-copy">No profiles created yet.</div>}
-                <button className="overview-view-link" onClick={() => onPerson(null)}>View all profiles <span>→</span></button>
+                <div className="recent-profiles-list">
+                  {dashboard.recent_people.length ? dashboard.recent_people.map((item) => (
+                    <button className="overview-profile-row" key={item.id} onClick={() => onPerson(item.id)}>
+                      <Avatar name={item.full_name} small />
+                      <span className="overview-profile-name">{item.full_name}<small>{item.membership_type || "Profile created"}</small></span>
+                      <time className="overview-profile-date" dateTime={item.created_at || ""}>{formatRelativeDate(item.created_at)}</time>
+                    </button>
+                  )) : <div className="overview-empty-copy">No profiles created yet.</div>}
+                </div>
+                <div className="overview-widget-footer">
+                  <button className="overview-view-link" onClick={() => onPerson(null)}>See more <span>→</span></button>
+                  <button className="overview-new-profile" onClick={onAddPerson}><span aria-hidden="true">+</span>New profile</button>
+                </div>
               </div>
             </section>
 
@@ -878,30 +1007,58 @@ function Overview({ dashboard, onPerson, onAddPerson, onWorkflows }) {
                           <span className="overview-row-arrow">›</span>
                         </button>
                       ))}
-                      <button className="overview-view-link" onClick={onWorkflows}>View workflows <span>→</span></button>
                     </div> : <div className="overview-empty-state">
-                      <span className="overview-empty-illustration workflow-art" aria-hidden="true">▤</span>
+                      <span className="overview-empty-illustration workflow-art" aria-hidden="true">
+                        <svg viewBox="0 0 64 72">
+                          <path d="M17 7h21l13 13v43a3 3 0 0 1-3 3H17a3 3 0 0 1-3-3V10a3 3 0 0 1 3-3Z" fill="white" />
+                          <path d="M38 7v12a2 2 0 0 0 2 2h11" fill="#dce8ee" />
+                          <circle cx="25" cy="33" r="7" fill="#e7f2f7" />
+                          <circle cx="25" cy="31" r="2.5" fill="#f3c95d" />
+                          <path d="M21 37a4 4 0 0 1 8 0" fill="#4ca7df" />
+                          <rect x="34" y="31" width="12" height="4" rx="2" fill="#4ca7df" />
+                          <circle cx="25" cy="49" r="7" fill="#e7f2f7" />
+                          <circle cx="25" cy="47" r="2.5" fill="#f3c95d" />
+                          <path d="M21 53a4 4 0 0 1 8 0" fill="#4ca7df" />
+                          <rect x="34" y="47" width="12" height="4" rx="2" fill="#4ca7df" />
+                        </svg>
+                      </span>
                       <strong>No workflows</strong>
                       <p>Workflows help you keep track of the important processes in your church.</p>
                     </div>}
+                <div className="overview-widget-footer">
+                  <button className="overview-view-link" onClick={onWorkflows}>View all workflows <span>→</span></button>
+                </div>
               </div>
             </section>
 
             <section className="overview-widget-section">
               <h2>Potential duplicates</h2>
               <div className="overview-widget duplicates-widget">
-                {dashboard.potential_duplicate_count > 0 ? (
+                <div className="overview-duplicate-content">
+                  {dashboard.potential_duplicate_count > 0 ? (
                   <div className="overview-empty-state has-duplicates">
                     <span className="duplicate-count">{dashboard.potential_duplicate_count}</span>
                     <strong>Potential duplicate groups</strong>
                     <p>Some profiles share the same first and last name.</p>
-                    <button className="overview-view-link" onClick={() => onPerson(null)}>Review profiles <span>→</span></button>
                   </div>
-                ) : <div className="overview-empty-state">
-                  <span className="overview-empty-illustration duplicate-art" aria-hidden="true"><i>●</i><i>●</i></span>
-                  <strong>No potential duplicates</strong>
-                  <p>We don’t see any suspiciously similar profiles.</p>
-                </div>}
+                  ) : <div className="overview-empty-state">
+                    <span className="overview-empty-illustration duplicate-art" aria-hidden="true">
+                      <svg viewBox="0 0 88 54">
+                        <circle cx="32" cy="27" r="22" fill="#45a7e8" />
+                        <circle cx="56" cy="27" r="22" fill="white" />
+                        <circle cx="32" cy="21" r="7" fill="#ffd05d" />
+                        <path d="M20 39a12 12 0 0 1 24 0" fill="#e9f4f9" />
+                        <circle cx="56" cy="21" r="7" fill="#ffd05d" />
+                        <path d="M44 39a12 12 0 0 1 24 0" fill="#45a7e8" />
+                      </svg>
+                    </span>
+                    <strong>No potential duplicates</strong>
+                    <p>We don’t see any suspiciously similar profiles.</p>
+                  </div>}
+                </div>
+                <div className="overview-widget-footer">
+                  <button className="overview-view-link" onClick={() => onPerson(null)}>View duplicates <span>→</span></button>
+                </div>
               </div>
             </section>
           </div>
@@ -1096,14 +1253,20 @@ const formFieldSections = [
 
 const formFieldLabels = Object.fromEntries(formFieldSections.flatMap((section) => section.fields.map(([type, label]) => [type, label])));
 
-function FormBuilder({ draft, onChange, onSave, onCancel, onDelete, busy }) {
+function FormBuilder({ draft, onChange, onSave, onCancel, onDelete, onPreparePreview, busy }) {
   const [activeTab, setActiveTab] = useState("fields");
   const [selectedFieldId, setSelectedFieldId] = useState(null);
   const [actionsOpen, setActionsOpen] = useState(false);
-  const [previewMode, setPreviewMode] = useState(false);
+  const [previewKey] = useState(() => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`);
   const titleInputRef = useRef(null);
   const fields = draft.fields || [];
   const selectedField = fields.find((field) => field.id === selectedFieldId);
+  const formPath = draft.id ? `/people/forms/${draft.id}` : "/people/forms/preview";
+  const analyticsUrl = new URL("/", window.location.origin);
+  analyticsUrl.searchParams.set("churchCenter", "analytics");
+  analyticsUrl.searchParams.set("formPath", formPath);
+  const publicFormUrl = new URL(formPath, window.location.origin);
+  publicFormUrl.searchParams.set("draft", previewKey);
 
   function addField(fieldType) {
     const field = {
@@ -1117,7 +1280,6 @@ function FormBuilder({ draft, onChange, onSave, onCancel, onDelete, busy }) {
     onChange((current) => ({ ...current, fields: [...current.fields, field] }));
     setSelectedFieldId(field.id);
     setActiveTab("fields");
-    setPreviewMode(false);
   }
 
   function updateField(fieldId, changes) {
@@ -1163,8 +1325,8 @@ function FormBuilder({ draft, onChange, onSave, onCancel, onDelete, busy }) {
           <p>{draft.active ? "This form is publicly accessible and accepting submissions." : "This form is not accepting submissions."}</p>
         </div>
         <div className="form-builder-actions">
-          <button type="button" className="button button-outline" onClick={() => setPreviewMode((value) => !value)}>{previewMode ? "Edit form" : "Preview"}</button>
-          <button type="button" className="button button-outline" onClick={() => setActiveTab("submissions")}>Analytics ↗</button>
+          <a className="button button-outline" href={publicFormUrl.toString()} target="_blank" rel="noopener noreferrer" onClick={(event) => { if (!onPreparePreview(draft, previewKey)) event.preventDefault(); }}>View on Church Center ↗</a>
+          <a className="button button-outline" href={analyticsUrl.toString()} target="_blank" rel="noopener noreferrer">Analytics ↗</a>
           <div className="form-builder-action-wrap">
             <button type="button" className="button button-outline" aria-expanded={actionsOpen} onClick={() => setActionsOpen((value) => !value)}>Actions{actionsOpen ? "⌃" : "⌄"}</button>
             {actionsOpen && <div className="form-builder-action-menu">
@@ -1179,29 +1341,25 @@ function FormBuilder({ draft, onChange, onSave, onCancel, onDelete, busy }) {
         </div>
       </header>
       <nav className="form-builder-tabs" aria-label="Form editor tabs">
-        <button className={activeTab === "submissions" ? "active" : ""} onClick={() => { setActiveTab("submissions"); setPreviewMode(false); }}>Submissions <span>0</span></button>
-        <button className={activeTab === "fields" ? "active" : ""} onClick={() => { setActiveTab("fields"); setPreviewMode(false); }}>Fields</button>
-        <button className={activeTab === "automations" ? "active" : ""} onClick={() => { setActiveTab("automations"); setPreviewMode(false); }}>Automations</button>
-        <button className={activeTab === "settings" ? "active" : ""} onClick={() => { setActiveTab("settings"); setPreviewMode(false); }}>Settings</button>
+        <button className={activeTab === "submissions" ? "active" : ""} onClick={() => setActiveTab("submissions")}>Submissions <span>0</span></button>
+        <button className={activeTab === "fields" ? "active" : ""} onClick={() => setActiveTab("fields")}>Fields</button>
+        <button className={activeTab === "automations" ? "active" : ""} onClick={() => setActiveTab("automations")}>Automations</button>
+        <button className={activeTab === "settings" ? "active" : ""} onClick={() => setActiveTab("settings")}>Settings</button>
       </nav>
 
       {activeTab === "fields" && (
-        <div className={`form-builder-workspace${previewMode ? " preview-mode" : ""}`}>
+        <div className="form-builder-workspace">
           <div className="form-builder-canvas" onDragOver={(event) => event.preventDefault()} onDrop={handleDrop}>
             <div className="form-canvas-heading">
-              {previewMode
-                ? <h2>{draft.name || "Untitled Form"}</h2>
-                : <input aria-label="Form title" value={draft.name} maxLength="140" onChange={(event) => onChange((current) => ({ ...current, name: event.target.value }))} />}
-              {previewMode
-                ? <p>{draft.description || "No description provided."}</p>
-                : <textarea aria-label="Form description" value={draft.description} onChange={(event) => onChange((current) => ({ ...current, description: event.target.value }))} placeholder="Click to add a description" rows="1" />}
+              <input aria-label="Form title" value={draft.name} maxLength="140" onChange={(event) => onChange((current) => ({ ...current, name: event.target.value }))} />
+              <textarea aria-label="Form description" value={draft.description} onChange={(event) => onChange((current) => ({ ...current, description: event.target.value }))} placeholder="Click to add a description" rows="1" />
             </div>
             <div className="form-identity-notice"><strong>First name, last name, and email address</strong> are always collected by every form.</div>
             {fields.length === 0 ? (
               <div className="form-builder-empty"><span aria-hidden="true">⊕</span><strong>Drag a field here to get started!</strong><p>Or select a field from the panel to add it.</p></div>
             ) : (
               <div className="form-builder-fields">
-                {fields.map((field, index) => <button type="button" className={`form-builder-field${selectedFieldId === field.id && !previewMode ? " selected" : ""}`} key={field.id} onClick={() => !previewMode && setSelectedFieldId(field.id)}>
+                {fields.map((field, index) => <button type="button" className={`form-builder-field${selectedFieldId === field.id ? " selected" : ""}`} key={field.id} onClick={() => setSelectedFieldId(field.id)}>
                   <span className="form-builder-field-order">{index + 1}</span>
                   <span className="form-builder-field-copy"><strong>{field.label}</strong>{field.description && <small>{field.description}</small>}<span>{fieldFieldHint(field.field_type, field.settings)}</span></span>
                   {field.required && <span className="form-builder-required">Required</span>}
@@ -1209,7 +1367,7 @@ function FormBuilder({ draft, onChange, onSave, onCancel, onDelete, busy }) {
               </div>
             )}
           </div>
-          {!previewMode && <aside className="form-builder-palette">
+          <aside className="form-builder-palette">
             {selectedField && <section className="form-field-settings">
               <div className="form-field-settings-heading"><strong>FIELD SETTINGS</strong><button type="button" aria-label="Remove field" onClick={() => removeField(selectedField.id)}>Remove</button></div>
               <label>Field label<input value={selectedField.label} maxLength="140" onChange={(event) => updateField(selectedField.id, { label: event.target.value })} /></label>
@@ -1222,7 +1380,7 @@ function FormBuilder({ draft, onChange, onSave, onCancel, onDelete, busy }) {
               <h3>{section.title}{section.title !== "PROFILE FIELDS" && <span title={`${section.title.toLowerCase()} can be added to your form.`} aria-label={`About ${section.title.toLowerCase()}`}>ⓘ</span>}</h3>
               <div className="form-builder-palette-grid">{section.fields.map(([type, label, icon]) => <button type="button" draggable onDragStart={(event) => event.dataTransfer.setData("application/x-pms-form-field", type)} key={type} onClick={() => addField(type)}><span aria-hidden="true">{icon}</span>{label}</button>)}</div>
             </section>)}
-          </aside>}
+          </aside>
         </div>
       )}
       {activeTab === "submissions" && <div className="form-builder-tab-content"><div className="form-builder-tab-heading"><h2>Submissions</h2><span>0 submissions</span></div><div className="form-builder-tab-empty"><span>▤</span><h3>No submissions yet</h3><p>Responses will appear here when form submissions are connected.</p></div></div>}
@@ -1239,6 +1397,414 @@ function FormBuilder({ draft, onChange, onSave, onCancel, onDelete, busy }) {
   );
 }
 
+function ChurchCenterPublicFormPage() {
+  const [form, setForm] = useState(null);
+  const [error, setError] = useState("");
+  const [submitMessage, setSubmitMessage] = useState("");
+
+  useEffect(() => {
+    document.title = "River Jordan Ministries";
+    const previewKey = new URLSearchParams(window.location.search).get("draft");
+    if (!previewKey) {
+      setError("This form preview link is missing its draft reference.");
+      return;
+    }
+    try {
+      const savedDraft = window.localStorage.getItem(`pms-church-center-preview-${previewKey}`);
+      if (!savedDraft) {
+        setError("This form preview is no longer available. Return to the form editor and open the preview again.");
+        return;
+      }
+      const parsedDraft = JSON.parse(savedDraft);
+      if (typeof parsedDraft.name !== "string" || !Array.isArray(parsedDraft.fields)) {
+        setError("The form preview data is invalid. Return to the form editor and try again.");
+        return;
+      }
+      setForm(parsedDraft);
+    } catch (reason) {
+      setError(`Unable to load this form preview: ${reason.message || "browser storage is unavailable."}`);
+    }
+  }, []);
+
+  function submitPreview(event) {
+    event.preventDefault();
+    setSubmitMessage("This local preview does not send submissions.");
+  }
+
+  return (
+    <div className="public-form-page">
+      <ChurchCenterPublicHeader />
+      <main className="public-form-main">
+        {error ? <div className="public-form-error" role="alert">{error}</div> : form && <>
+          <h1>{form.name || "Untitled Form"}</h1>
+          {form.description && <p className="public-form-description">{form.description}</p>}
+          <form onSubmit={submitPreview}>
+            <label className="public-form-label"><span className="public-form-label-title">Your name <span>*</span></span>
+              <span className="public-form-name-fields"><input name="first_name" placeholder="First name" required /><input name="last_name" placeholder="Last name" required /></span>
+            </label>
+            <label className="public-form-label"><span className="public-form-label-title">Email address <span>*</span></span><input type="email" name="email" placeholder="name@example.com" required /></label>
+            {form.fields.map((field, index) => <PublicFormField field={field} key={field.id || `${field.field_type}-${index}`} />)}
+            <div className="public-form-submit-wrap"><button type="submit">Submit</button></div>
+            {submitMessage && <p className="public-form-submit-message" role="status">{submitMessage}</p>}
+          </form>
+        </>}
+      </main>
+      <ChurchCenterPublicFooter />
+    </div>
+  );
+}
+
+function ChurchCenterPublicPage() {
+  const section = window.location.pathname.split("/").filter(Boolean).pop();
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginCode, setLoginCode] = useState("");
+  const [loginUser, setLoginUser] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [loginStep, setLoginStep] = useState("email");
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [loginError, setLoginError] = useState("");
+  const [loginNotice, setLoginNotice] = useState("");
+  const pageTitles = {
+    announcements: "Announcements",
+    give: "Give",
+    groups: "Groups",
+    signups: "Signups",
+    login: "Log in",
+    profile: "My profile",
+  };
+
+  useEffect(() => {
+    document.title = `${pageTitles[section] || "Church Center"} · River Jordan Ministries`;
+  }, [section]);
+
+  useEffect(() => {
+    let active = true;
+    setAuthLoading(true);
+    api("/auth/me", { credentials: "include" })
+      .then((result) => {
+        if (active) setLoginUser(result.authenticated ? result.user : null);
+      })
+      .catch((reason) => {
+        if (active) {
+          setLoginUser(null);
+          if (section === "login" || section === "profile") setLoginError(reason.message);
+        }
+      })
+      .finally(() => {
+        if (active) setAuthLoading(false);
+      });
+    return () => { active = false; };
+  }, [section]);
+
+  async function sendLoginCode(event) {
+    event.preventDefault();
+    setLoginBusy(true);
+    setLoginError("");
+    setLoginNotice("");
+    try {
+      await api("/auth/email/request", {
+        method: "POST",
+        body: jsonBody({ email: loginEmail }),
+        credentials: "include",
+      });
+      setLoginStep("code");
+      setLoginNotice("If this address can receive email, a sign-in code has been sent.");
+    } catch (reason) {
+      setLoginError(reason.message);
+    } finally {
+      setLoginBusy(false);
+    }
+  }
+
+  async function verifyLoginCode(event) {
+    event.preventDefault();
+    setLoginBusy(true);
+    setLoginError("");
+    setLoginNotice("");
+    try {
+      const result = await api("/auth/email/verify", {
+        method: "POST",
+        body: jsonBody({ email: loginEmail, code: loginCode }),
+        credentials: "include",
+      });
+      setLoginUser(result.user);
+      setLoginStep("signed-in");
+    } catch (reason) {
+      setLoginError(reason.message);
+    } finally {
+      setLoginBusy(false);
+    }
+  }
+
+  async function signOut() {
+    setLoginBusy(true);
+    setLoginError("");
+    try {
+      await api("/auth/logout", { method: "POST", credentials: "include" });
+      setLoginUser(null);
+      setLoginCode("");
+      setLoginStep("email");
+      setLoginNotice("You have been signed out.");
+    } catch (reason) {
+      setLoginError(reason.message);
+    } finally {
+      setLoginBusy(false);
+    }
+  }
+
+  function loginDestination() {
+    if (loginUser?.role !== "admin") return "/church-center/profile";
+    const requested = new URLSearchParams(window.location.search).get("next");
+    if (requested) {
+      try {
+        const target = new URL(requested, window.location.origin);
+        if (target.origin === window.location.origin && target.pathname !== "/church-center/login") {
+          return `${target.pathname}${target.search}${target.hash}`;
+        }
+      } catch {
+        return "/";
+      }
+    }
+    return "/";
+  }
+
+  return (
+    <div className="public-form-page">
+      <ChurchCenterPublicHeader activePage={section} user={loginUser} />
+      {section === "login"
+        ? <main className="cc-public-login-main">
+          <section className="cc-public-login">
+            <h1>River Jordan Ministries</h1>
+            {loginUser
+              ? <div className="cc-public-login-success">
+                <p>You’re signed in as <strong>{loginUser.email}</strong>.</p>
+                <a className="cc-public-next" href={loginDestination()}>{loginUser.role === "admin" ? "Continue to staff app" : "Open my profile"}</a>
+                <button className="cc-public-next" type="button" disabled={loginBusy} onClick={signOut}>{loginBusy ? "Signing out…" : "Sign out"}</button>
+              </div>
+              : loginStep === "code"
+                ? <form onSubmit={verifyLoginCode}>
+                  <p><strong>Check your email.</strong><br />Enter the six-digit code sent to {loginEmail}.</p>
+                  <label className="cc-public-sr-only" htmlFor="church-center-code">Sign-in code</label>
+                  <input id="church-center-code" type="text" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength="6" value={loginCode} onChange={(event) => setLoginCode(event.target.value)} placeholder="000000" required />
+                  <button className="cc-public-next" type="submit" disabled={loginBusy}>{loginBusy ? "Verifying…" : "Verify code"}</button>
+                  <div className="cc-public-login-actions">
+                    <button className="cc-public-email-login" type="button" disabled={loginBusy} onClick={(event) => sendLoginCode(event)}>{loginBusy ? "Sending…" : "Resend code"}</button>
+                    <button className="cc-public-email-login" type="button" disabled={loginBusy} onClick={() => { setLoginCode(""); setLoginStep("email"); setLoginError(""); setLoginNotice(""); }}>Use a different email</button>
+                  </div>
+                </form>
+                : <form onSubmit={sendLoginCode}>
+                  <p><strong>Enter your email address to continue.</strong><br />We’ll email you a one-time sign-in code.</p>
+                  <label className="cc-public-sr-only" htmlFor="church-center-email">Email address</label>
+                  <input id="church-center-email" type="email" autoComplete="email" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} placeholder="you@example.com" required />
+                  <button className="cc-public-next" type="submit" disabled={loginBusy}>{loginBusy ? "Sending…" : "Send sign-in code"}</button>
+                </form>}
+            {loginError && <p className="cc-public-login-error" role="alert">{loginError}</p>}
+            {loginNotice && <p className="cc-public-login-notice" role="status">{loginNotice}</p>}
+            <p className="cc-public-login-legal">By continuing, you agree to our <a href="#terms" onClick={(event) => event.preventDefault()}>Terms of Service</a> and <a href="#privacy" onClick={(event) => event.preventDefault()}>Privacy Policy</a>.</p>
+          </section>
+        </main>
+        : section === "profile"
+          ? <main className="cc-member-main"><MemberProfilePage user={loginUser} authLoading={authLoading} authError={loginError} /></main>
+        : <main className={`cc-public-main cc-public-${section}`}>
+          {section === "announcements" && <PublicEmptyState
+            icon="announcements"
+            title="No announcements"
+            message="There are no announcements at this time."
+          />}
+          {section === "give" && <PublicEmptyState
+            icon="give"
+            message="We're not quite ready for online donations yet."
+          />}
+          {section === "groups" && <PublicEmptyState
+            icon="groups"
+            message="We don't have any groups available to browse yet"
+          />}
+          {section === "signups" && <PublicEmptyState
+            icon="signups"
+            message="Looks like there aren't any events available"
+            showEventsBar
+          />}
+          {!pageTitles[section] && <div className="public-form-error" role="alert">This Church Center page is unavailable.</div>}
+        </main>}
+      <ChurchCenterPublicFooter />
+    </div>
+  );
+}
+
+function PublicEmptyState({ icon, title, message, showEventsBar = false }) {
+  return <div className="cc-public-empty-state">
+    {showEventsBar && <div className="cc-public-events-bar" aria-hidden="true" />}
+    <svg className={`cc-public-icon cc-public-icon-${icon}`} viewBox="0 0 32 32" aria-hidden="true">
+      {icon === "announcements" && <path d="M4 12h6l14-7v22l-14-7H4v-8Zm22-1.5a7 7 0 0 1 0 15v-2.8a4.2 4.2 0 0 0 0-9.4v-2.8Z" />}
+      {icon === "give" && <><rect x="4" y="5" width="24" height="22" rx="2" /><path d="m7 23 6-7 4 4 3-3 5 6H7Zm2-13h6v2H9z" /></>}
+      {icon === "groups" && <><circle cx="16" cy="8" r="3" /><circle cx="7" cy="13" r="2.5" /><circle cx="25" cy="13" r="2.5" /><path d="M10 25c0-5 2-8 6-8s6 3 6 8H10Zm-8 0c0-4 1.4-6.5 4.5-6.5 1 0 1.8.3 2.5.8A12 12 0 0 0 8 25H2Zm20 0a12 12 0 0 0-1-5.7c.7-.5 1.5-.8 2.5-.8 3.1 0 4.5 2.5 4.5 6.5h-6Z" /></>}
+      {icon === "signups" && <><rect x="5" y="7" width="22" height="20" rx="2" /><path d="M10 4v6m12-6v6M5 13h22M11 18h4v4h-4z" /></>}
+    </svg>
+    {title && <h1>{title}</h1>}
+    <p>{message}</p>
+  </div>;
+}
+
+function ChurchCenterPublicHeader({ activePage = "", user = null }) {
+  const links = [
+    { label: "Announcements", href: "/church-center/announcements", page: "announcements" },
+    { label: "Give", href: "/church-center/give", page: "give" },
+    { label: "Groups", href: "/church-center/groups", page: "groups" },
+    { label: "Signups", href: "/church-center/signups", page: "signups" },
+  ];
+  if (user) {
+    links.push({ label: "My profile", href: "/church-center/profile", page: "profile" });
+    if (user.role === "admin") links.push({ label: "Staff app", href: "/" });
+    links.push({ label: "Account", href: "/church-center/login", page: "login" });
+  } else {
+    links.push({ label: "Log in", href: "/church-center/login", page: "login" });
+  }
+
+  return <header className="public-form-header">
+    <a className="public-form-brand" href="/church-center/announcements">River Jordan Ministries</a>
+    <nav aria-label="Church Center links">
+      {links.map(({ label, href, page }) => <a href={href} aria-current={activePage === page ? "page" : undefined} key={href}>{label}</a>)}
+    </nav>
+  </header>;
+}
+
+function MemberProfilePage({ user, authLoading, authError }) {
+  const [profile, setProfile] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    if (!user?.person_id) {
+      setLoading(false);
+      return () => { active = false; };
+    }
+    setLoading(true);
+    api("/member/profile")
+      .then((result) => {
+        if (active) setProfile(result);
+      })
+      .catch((reason) => {
+        if (active) setError(reason.message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [user?.person_id]);
+
+  async function saveProfile(event) {
+    event.preventDefault();
+    if (!profile) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    const editableFields = ["phone", "street_line_1", "street_line_2", "city", "state", "zip", "country_code"];
+    const body = Object.fromEntries(editableFields.map((field) => [field, profile[field]?.trim() || null]));
+    try {
+      const updated = await api("/member/profile", { method: "PATCH", body: jsonBody(body) });
+      setProfile(updated);
+      setNotice("Your contact details have been updated.");
+    } catch (reason) {
+      setError(reason.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (authLoading || loading) return <div className="cc-member-state" role="status">Loading your profile…</div>;
+  if (!user) {
+    return <section className="cc-member-state">
+      <h1>Sign in to view your profile</h1>
+      {authError && <p role="alert">{authError}</p>}
+      <a className="cc-member-button" href="/church-center/login?next=%2Fchurch-center%2Fprofile">Continue with email</a>
+    </section>;
+  }
+  if (!user.person_id) {
+    return <section className="cc-member-state">
+      <h1>No member profile is linked</h1>
+      <p>This verified account has staff access but is not linked to a People profile.</p>
+      {user.role === "admin" && <a className="cc-member-button" href="/">Open the staff app</a>}
+    </section>;
+  }
+  if (error && !profile) {
+    return <section className="cc-member-state">
+      <h1>Unable to load your profile</h1>
+      <p role="alert">{error}</p>
+      <a href="/church-center/login">Return to account</a>
+    </section>;
+  }
+  if (!profile) return null;
+
+  return <section className="cc-member-profile">
+    <div className="cc-member-heading">
+      <p className="cc-member-eyebrow">MY ACCOUNT</p>
+      <h1>{profile.first_name} {profile.last_name}</h1>
+      <p>View your household and keep your contact details up to date.</p>
+    </div>
+    {error && <p className="cc-member-error" role="alert">{error}</p>}
+    {notice && <p className="cc-member-notice" role="status">{notice}</p>}
+    <form className="cc-member-contact" onSubmit={saveProfile}>
+      <h2>Contact details</h2>
+      <label>Verified sign-in email<input type="email" value={profile.verified_email} readOnly /></label>
+      <p className="cc-member-help">Your verified email is used to sign in and can’t be changed here.</p>
+      <label>Phone<input type="tel" autoComplete="tel" value={profile.phone || ""} onChange={(event) => setProfile((current) => ({ ...current, phone: event.target.value }))} /></label>
+      <label>Address line 1<input autoComplete="address-line1" value={profile.street_line_1 || ""} onChange={(event) => setProfile((current) => ({ ...current, street_line_1: event.target.value }))} /></label>
+      <label>Address line 2<input autoComplete="address-line2" value={profile.street_line_2 || ""} onChange={(event) => setProfile((current) => ({ ...current, street_line_2: event.target.value }))} /></label>
+      <div className="cc-member-address-row">
+        <label>City<input autoComplete="address-level2" value={profile.city || ""} onChange={(event) => setProfile((current) => ({ ...current, city: event.target.value }))} /></label>
+        <label>State / region<input autoComplete="address-level1" value={profile.state || ""} onChange={(event) => setProfile((current) => ({ ...current, state: event.target.value }))} /></label>
+      </div>
+      <div className="cc-member-address-row">
+        <label>Postal code<input autoComplete="postal-code" value={profile.zip || ""} onChange={(event) => setProfile((current) => ({ ...current, zip: event.target.value }))} /></label>
+        <label>Country code<input autoComplete="country" maxLength="2" value={profile.country_code || ""} onChange={(event) => setProfile((current) => ({ ...current, country_code: event.target.value }))} /></label>
+      </div>
+      <button className="cc-member-button" type="submit" disabled={busy}>{busy ? "Saving…" : "Save contact details"}</button>
+    </form>
+    <section className="cc-member-households">
+      <h2>Household</h2>
+      {profile.households.length === 0
+        ? <p>You are not currently linked to a household.</p>
+        : profile.households.map((household) => <article className="cc-member-household" key={household.name}>
+          <h3>{household.name}</h3>
+          <ul>{household.members.map((member) => <li key={member.person_id}>
+            <span>{member.name}</span><span>{member.role || "Member"}</span>
+          </li>)}</ul>
+        </article>)}
+    </section>
+  </section>;
+}
+
+function ChurchCenterPublicFooter() {
+  return <footer className="public-form-footer">
+    <div><span>Terms of Service</span><span>Privacy Policy</span></div>
+    <div>River Jordan Ministries　|　info@riverjordanministries.com</div>
+    <span>Get QR code</span>
+  </footer>;
+}
+
+function PublicFormField({ field }) {
+  const fieldType = field.field_type;
+  const inputType = fieldType === "date" || fieldType === "birthdate" || fieldType === "anniversary_date"
+    ? "date"
+    : fieldType === "number" ? "number" : "text";
+  const options = field.settings?.options || [];
+
+  if (fieldType === "section_heading") return <h2 className="public-form-section-heading">{field.label}</h2>;
+  if (fieldType === "single_checkbox") return <label className="public-form-checkbox"><input type="checkbox" required={field.required} />{field.label}{field.required && <span>*</span>}</label>;
+  if (fieldType === "checkboxes") return <fieldset className="public-form-checkbox-group"><legend>{field.label}{field.required && <span>*</span>}</legend>{options.map((option) => <label key={option}><input type="checkbox" />{option}</label>)}</fieldset>;
+
+  return <label className="public-form-label"><span className="public-form-label-title">{field.label}{field.required && <span>*</span>}</span>
+    {fieldType === "paragraph" || fieldType === "notes"
+      ? <textarea required={field.required} placeholder={field.description || ""} rows="3" />
+      : fieldType === "dropdown"
+        ? <select required={field.required} defaultValue=""><option value="" disabled>Select an option</option>{options.map((option) => <option key={option}>{option}</option>)}</select>
+        : <input type={fieldType === "file" ? "file" : inputType} required={field.required} placeholder={field.description || ""} />}
+  </label>;
+}
+
 function fieldFieldHint(fieldType, settings = {}) {
   if (fieldType === "dropdown" || fieldType === "checkboxes") return (settings.options || []).join(" · ") || "No choices added";
   if (fieldType === "paragraph") return "Long answer";
@@ -1246,19 +1812,34 @@ function fieldFieldHint(fieldType, settings = {}) {
   return formFieldLabels[fieldType] || "Short answer";
 }
 
-function FormsPage({ forms, spamView, onSpamView, onNewForm, onStatusChange }) {
+function FormsPage({ forms, spamView, onSpamView, onNewForm, onDuplicateForm, onStatusChange }) {
   const [tab, setTab] = useState("open");
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("open");
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const [category, setCategory] = useState("");
   const [showFilters, setShowFilters] = useState(false);
+  const [bannerVisible, setBannerVisible] = useState(true);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [columnsOpen, setColumnsOpen] = useState(false);
+  const [visibleColumns, setVisibleColumns] = useState(["submissions", "automations", "category", "lastSubmission", "createdOn"]);
   const [recentOnly, setRecentOnly] = useState(false);
   const [selectedIds, setSelectedIds] = useState([]);
   const [actionsOpenId, setActionsOpenId] = useState(null);
+  const [actionsPosition, setActionsPosition] = useState({ top: 0, left: 0 });
   const [recentIds, setRecentIds] = useState([]);
   const [selectedForm, setSelectedForm] = useState(null);
   const statusDropdownRef = useRef(null);
+  const columnsPickerRef = useRef(null);
+  const actionsButtonRef = useRef(null);
+  const actionsMenuRef = useRef(null);
+  const tableColumns = [
+    ["submissions", "Submissions"],
+    ["automations", "Automations"],
+    ["category", "Category"],
+    ["lastSubmission", "Last submission"],
+    ["createdOn", "Created on"],
+  ];
   const categories = [...new Set(forms.map((form) => form.category).filter(Boolean))].sort();
   const openCount = forms.filter((form) => formStatus(form) === "open").length;
   const viewedForms = recentIds.map((id) => forms.find((form) => form.id === id)).filter(Boolean);
@@ -1278,6 +1859,33 @@ function FormsPage({ forms, spamView, onSpamView, onNewForm, onStatusChange }) {
     return () => document.removeEventListener("pointerdown", closeOnOutsideClick);
   }, [statusMenuOpen]);
 
+  useEffect(() => {
+    if (!columnsOpen) return undefined;
+    const closeOnOutsideClick = (event) => {
+      if (!columnsPickerRef.current?.contains(event.target)) setColumnsOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    return () => document.removeEventListener("pointerdown", closeOnOutsideClick);
+  }, [columnsOpen]);
+
+  useEffect(() => {
+    if (actionsOpenId === null) return undefined;
+    const closeOnOutsideClick = (event) => {
+      if (!actionsMenuRef.current?.contains(event.target) && !actionsButtonRef.current?.contains(event.target)) {
+        setActionsOpenId(null);
+      }
+    };
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape") setActionsOpenId(null);
+    };
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsideClick);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [actionsOpenId]);
+
   function toggleSelected(formId) {
     setSelectedIds((ids) => ids.includes(formId) ? ids.filter((id) => id !== formId) : [...ids, formId]);
   }
@@ -1288,6 +1896,28 @@ function FormsPage({ forms, spamView, onSpamView, onNewForm, onStatusChange }) {
       : [...new Set([...ids, ...filteredForms.map((form) => form.id)])]);
   }
 
+  function toggleColumn(column) {
+    setVisibleColumns((columns) => columns.includes(column)
+      ? columns.filter((item) => item !== column)
+      : [...columns, column]);
+  }
+
+  function toggleFormActions(event, formId) {
+    if (actionsOpenId === formId) {
+      setActionsOpenId(null);
+      return;
+    }
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const menuHeight = 280;
+    setActionsPosition({
+      top: bounds.bottom + menuHeight + 4 > window.innerHeight
+        ? Math.max(8, bounds.top - menuHeight - 4)
+        : bounds.bottom + 4,
+      left: Math.max(8, Math.min(bounds.right - 190, window.innerWidth - 198)),
+    });
+    setActionsOpenId(formId);
+  }
+
   function viewForm(form) {
     setRecentIds((ids) => [form.id, ...ids.filter((id) => id !== form.id)]);
     setSelectedForm(form);
@@ -1296,6 +1926,19 @@ function FormsPage({ forms, spamView, onSpamView, onNewForm, onStatusChange }) {
 
   return (
     <section className="forms-page">
+      <header className="forms-page-heading">
+        <h1>Forms</h1>
+        <div className="forms-page-actions">
+          <button type="button" className="forms-spam-button" onClick={() => onSpamView(!spamView)}>{spamView ? "All forms" : "Spam submissions"}</button>
+          <button type="button" className="forms-new-button" onClick={onNewForm}>＋ New form</button>
+        </div>
+      </header>
+      {!spamView && bannerVisible && <aside className="forms-info-banner">
+        <span className="forms-info-icon" aria-hidden="true">i</span>
+        <p><strong>Manage your community forms</strong><span>Review form details and status here. Submission analytics and automation controls are not configured yet.</span></p>
+        <button type="button" className="forms-learn-more" onClick={() => setHelpOpen(true)}>Learn more</button>
+        <button type="button" className="forms-banner-close" aria-label="Dismiss information banner" onClick={() => setBannerVisible(false)}>×</button>
+      </aside>}
       {spamView ? (
         <div className="spam-empty">
           <EmptyState title="No spam submissions" description="Spam form submissions will appear here." action={<button className="button button-outline" onClick={() => onSpamView(false)}>Back to forms</button>} />
@@ -1326,29 +1969,47 @@ function FormsPage({ forms, spamView, onSpamView, onNewForm, onStatusChange }) {
                 </div>
                 <label className="forms-search"><span aria-hidden="true">⌕</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search by form name" /></label>
               </div>
-              <div className="forms-count-row"><span>{filteredForms.length} {filteredForms.length === 1 ? "form" : "forms"}{selectedIds.length > 0 && <span className="forms-selected">{selectedIds.length} selected</span>}</span><button className="forms-column-button" aria-label="Table options">✎⌄</button></div>
+              <div className="forms-count-row">
+                <span>{filteredForms.length} {filteredForms.length === 1 ? "form" : "forms"}{selectedIds.length > 0 && <span className="forms-selected">{selectedIds.length} selected</span>}</span>
+                <div className="forms-column-picker" ref={columnsPickerRef}>
+                  <button type="button" className="forms-column-button" aria-label="Choose table columns" aria-expanded={columnsOpen} onClick={() => setColumnsOpen((value) => !value)}>✎⌄</button>
+                  {columnsOpen && <div className="forms-column-menu" role="group" aria-label="Visible table columns">
+                    {tableColumns.map(([column, label]) => <label key={column}><input type="checkbox" checked={visibleColumns.includes(column)} onChange={() => toggleColumn(column)} />{label}</label>)}
+                  </div>}
+                </div>
+              </div>
               <div className="forms-table-scroll">
                 <table className="forms-table">
-                  <thead><tr><th className="form-check-cell"><input type="checkbox" checked={allVisibleSelected} onChange={toggleAllVisible} aria-label="Select all visible forms" /></th><th>NAME <span>⌃</span></th><th>SUBMISSIONS</th><th>CATEGORY</th><th>LAST SUBMISSION</th><th>CREATED ON</th><th aria-label="Actions" /></tr></thead>
+                  <thead><tr><th className="form-check-cell"><input type="checkbox" checked={allVisibleSelected} onChange={toggleAllVisible} aria-label="Select all visible forms" /></th><th>NAME <span>⌃</span></th>{visibleColumns.includes("submissions") && <th>SUBMISSIONS</th>}{visibleColumns.includes("automations") && <th>AUTOMATIONS</th>}{visibleColumns.includes("category") && <th>CATEGORY</th>}{visibleColumns.includes("lastSubmission") && <th>LAST SUBMISSION</th>}{visibleColumns.includes("createdOn") && <th>CREATED ON</th>}<th aria-label="Actions" /></tr></thead>
                   <tbody>{filteredForms.map((form) => {
                     const currentStatus = formStatus(form);
+                    const analyticsUrl = new URL("/", window.location.origin);
+                    analyticsUrl.searchParams.set("churchCenter", "analytics");
+                    analyticsUrl.searchParams.set("formPath", `/people/forms/${form.id}`);
                     return <tr key={form.id}>
                       <td className="form-check-cell"><input type="checkbox" checked={selectedIds.includes(form.id)} onChange={() => toggleSelected(form.id)} aria-label={`Select ${form.name}`} /></td>
                       <td><button className="form-name-button" onClick={() => viewForm(form)}>{form.name}</button></td>
-                      <td>{form.submission_count ?? 0}</td>
-                      <td>{form.category || <span className="muted">—</span>}</td>
-                      <td>{form.last_submission_at ? formatDate(form.last_submission_at) : <span className="muted">—</span>}</td>
-                      <td>{formatDate(form.created_at)}</td>
+                      {visibleColumns.includes("submissions") && <td>{form.submission_count ?? 0}</td>}
+                      {visibleColumns.includes("automations") && <td>{form.automation_count ?? 0}</td>}
+                      {visibleColumns.includes("category") && <td>{form.category || <span className="muted">—</span>}</td>}
+                      {visibleColumns.includes("lastSubmission") && <td>{form.last_submission_at ? formatNumericDate(form.last_submission_at) : <span className="muted">—</span>}</td>}
+                      {visibleColumns.includes("createdOn") && <td>{formatNumericDate(form.created_at)}</td>}
                       <td className="form-actions-cell">
                         <div className="form-row-action-wrap">
-                          <button className="form-row-action" aria-expanded={actionsOpenId === form.id} onClick={() => setActionsOpenId(actionsOpenId === form.id ? null : form.id)}>Actions⌄</button>
-                          {actionsOpenId === form.id && <div className="form-action-menu">
-                            <button onClick={() => viewForm(form)}>View form details</button>
-                            {currentStatus === "open" && <button onClick={() => onStatusChange(form.id, "closed")}>Close form</button>}
-                            {currentStatus === "closed" && <button onClick={() => onStatusChange(form.id, "open")}>Reopen form</button>}
-                            {(currentStatus === "open" || currentStatus === "closed") && <button onClick={() => onStatusChange(form.id, "archived")}>Archive form</button>}
-                            {currentStatus !== "deleted" && <button onClick={() => { if (window.confirm(`Move "${form.name}" to recently deleted?`)) onStatusChange(form.id, "deleted"); }}>Move to recently deleted</button>}
-                            {(currentStatus === "archived" || currentStatus === "deleted") && <button onClick={() => onStatusChange(form.id, "open")}>Restore form</button>}
+                          <button ref={actionsOpenId === form.id ? actionsButtonRef : null} type="button" className="form-row-action" aria-haspopup="menu" aria-expanded={actionsOpenId === form.id} onClick={(event) => toggleFormActions(event, form.id)}>Actions{actionsOpenId === form.id ? "⌃" : "⌄"}</button>
+                          {actionsOpenId === form.id && <div ref={actionsMenuRef} className="form-action-menu" role="menu" style={{ top: actionsPosition.top, left: actionsPosition.left }}>
+                            <button type="button" role="menuitem" disabled title="Editing saved forms is not available yet">Edit fields</button>
+                            <button type="button" role="menuitem" disabled title="Form automations are not configured yet">Manage automations</button>
+                            <button type="button" role="menuitem" disabled title="Editing saved form settings is not available yet">Manage settings</button>
+                            <button type="button" role="menuitem" onClick={() => { setActionsOpenId(null); onDuplicateForm(form); }}>Duplicate</button>
+                            <a className="form-action-menu-link" role="menuitem" href={analyticsUrl.toString()} target="_blank" rel="noopener noreferrer" onClick={() => window.setTimeout(() => setActionsOpenId(null), 0)}>View analytics</a>
+                            <button type="button" role="menuitem" onClick={() => viewForm(form)}>View form</button>
+                            <div className="form-action-divider" />
+                            {(currentStatus === "open" || currentStatus === "closed") && <button type="button" role="menuitem" onClick={() => { setActionsOpenId(null); onStatusChange(form.id, "archived"); }}>Archive form</button>}
+                            {currentStatus === "open" && <button type="button" role="menuitem" onClick={() => { setActionsOpenId(null); onStatusChange(form.id, "closed"); }}>Close form</button>}
+                            {currentStatus === "closed" && <button type="button" role="menuitem" onClick={() => { setActionsOpenId(null); onStatusChange(form.id, "open"); }}>Reopen form</button>}
+                            {currentStatus !== "deleted" && <button type="button" role="menuitem" className="form-action-danger" onClick={() => { if (window.confirm(`Move "${form.name}" to recently deleted?`)) { setActionsOpenId(null); onStatusChange(form.id, "deleted"); } }}>Delete form</button>}
+                            {(currentStatus === "archived" || currentStatus === "deleted") && <button type="button" role="menuitem" onClick={() => { setActionsOpenId(null); onStatusChange(form.id, "open"); }}>Restore form</button>}
                           </div>}
                         </div>
                       </td>
@@ -1368,16 +2029,68 @@ function FormsPage({ forms, spamView, onSpamView, onNewForm, onStatusChange }) {
         </>
       )}
       {selectedForm && <Modal title={selectedForm.name} onClose={() => setSelectedForm(null)}><div className="form-details"><div><small>STATUS</small><span className={`status-pill ${formStatus(selectedForm) === "open" ? "active" : "inactive"}`}>{({ open: "Open", closed: "Closed", archived: "Archived", deleted: "Recently deleted" })[formStatus(selectedForm)]}</span></div><div><small>CATEGORY</small><span>{selectedForm.category || "Uncategorized"}</span></div><div><small>CREATED ON</small><span>{formatDate(selectedForm.created_at)}</span></div><div className="form-details-description"><small>DESCRIPTION</small><p>{selectedForm.description || "No description provided."}</p></div><div className="modal-actions"><button className="button button-quiet" onClick={() => setSelectedForm(null)}>Close</button></div></div></Modal>}
+      {helpOpen && <Modal title="About forms" onClose={() => setHelpOpen(false)}><p className="forms-help-copy">This page lets you review form status and details. Submission analytics, saved-form editing, and automation controls are not available in this build yet.</p><div className="modal-actions"><button type="button" className="button button-quiet" onClick={() => setHelpOpen(false)}>Close</button></div></Modal>}
+      <footer className="forms-page-footer"><div className="forms-footer-links"><span>Help Center</span><span>Privacy</span><span>Terms</span></div><div className="forms-footer-brand"><b>community</b> People management</div><div className="forms-footer-account"><span>Admin User</span><span>Account</span></div></footer>
+      <aside className="forms-utility-rail" aria-hidden="true"><span>⌂</span><span>☷</span><span>✉</span><span>⚙</span></aside>
     </section>
   );
 }
 
-function ResourcePage({ page, resources, onNewList }) {
-  const titles = { lists: ["Saved lists", "Create reusable groups from your people directory.", "☷"], forms: ["Forms", "Collect information from people with simple forms.", "▤"], workflows: ["Workflows", "Help people take the next step with a clear process.", "⇢"] };
-  const [title, description, glyph] = titles[page];
+function ListsPage({ resources, onNewList }) {
+  const [helpOpen, setHelpOpen] = useState(false);
   return (
-    <section className="resource-page">
-      {resources.length ? <div className="resource-grid">{resources.map((item) => <article className="resource-card" key={item.id}><div className="resource-card-icon">{glyph}</div><div className="resource-card-copy"><h3>{item.name}</h3><p>{page === "lists" ? `${item.rules?.length || 0} rules · ${item.match_mode === "any" ? "Any rule" : "Exact matches"}` : item.description || item.category || "Created for your community"}</p></div>{page === "lists" && <span className="resource-state">{item.include_inactive ? "Includes inactive" : "Active profiles"}</span>}</article>)}</div> : <div className="resource-empty"><div className="resource-illustration">{glyph}</div><span className="eyebrow">GET ORGANIZED</span><h2>{title}</h2><p>{description} Create your first one to get started.</p>{page === "lists" && <button className="button button-primary" onClick={onNewList}>＋ New list</button>}</div>}
+    <section className="lists-page">
+      <header className="lists-page-heading">
+        <h1>Lists</h1>
+        <button className="lists-new-button" onClick={onNewList}>New List</button>
+      </header>
+      {resources.length ? (
+        <div className="lists-page-content">
+          <div className="lists-resource-grid">
+            {resources.map((item) => (
+              <article className="resource-card" key={item.id}>
+                <div className="resource-card-icon">☷</div>
+                <div className="resource-card-copy">
+                  <h3>{item.name}</h3>
+                  <p>{item.rules?.length || 0} rules · {item.match_mode === "any" ? "Any rule" : "Exact matches"}</p>
+                </div>
+                <span className="resource-state">{item.include_inactive ? "Includes inactive" : "Active profiles"}</span>
+              </article>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="lists-empty-state">
+          <div className="lists-empty-illustration" aria-hidden="true">
+            <svg viewBox="0 0 160 140">
+              <path d="M80 5c29-2 62 12 70 39 9 30-10 69-37 84-26 15-61 8-87-7C1 106-2 78 7 52 17 24 49 7 80 5Z" fill="#eef8fc" />
+              <rect x="45" y="29" width="70" height="88" rx="8" fill="#49a9e5" />
+              <path d="M57 39h46a4 4 0 0 1 4 4v63a4 4 0 0 1-4 4H57a4 4 0 0 1-4-4V43a4 4 0 0 1 4-4Z" fill="#fff" />
+              <rect x="63" y="20" width="34" height="18" rx="4" fill="#ffc83d" />
+              <path d="M73 25v-2a7 7 0 0 1 14 0v2" fill="none" stroke="#ffc83d" strokeWidth="5" strokeLinecap="round" />
+              <circle cx="66" cy="58" r="3" fill="#d5e4ec" />
+              <rect x="73" y="55" width="27" height="5" rx="2.5" fill="#d5e4ec" />
+              <circle cx="66" cy="70" r="3" fill="#d5e4ec" />
+              <rect x="73" y="67" width="27" height="5" rx="2.5" fill="#d5e4ec" />
+              <circle cx="66" cy="82" r="3" fill="#d5e4ec" />
+              <rect x="73" y="79" width="27" height="5" rx="2.5" fill="#d5e4ec" />
+              <path d="M91 107V92a3 3 0 0 1 3-3h13Z" fill="#e6eef2" />
+            </svg>
+          </div>
+          <div className="lists-empty-copy">
+            <h2>Lists</h2>
+            <p>Lists are a powerful way to find groups of people based on their demographics and activity across all Planning Center applications. <button className="lists-help-link" onClick={() => setHelpOpen(true)}>What are lists?</button></p>
+            <button className="lists-new-button" onClick={onNewList}>Make a list</button>
+          </div>
+        </div>
+      )}
+      <footer className="lists-page-footer">
+        <div className="lists-footer-links"><span>Privacy Policy</span><span>Terms of Service</span><span>Help</span></div>
+        <span className="lists-footer-brand"><b aria-hidden="true">▣</b> planning center</span>
+        <div className="lists-footer-account"><span>Org Community</span><span>User Admin</span></div>
+      </footer>
+      <aside className="lists-utility-rail" aria-hidden="true"><span>?</span><span>♧</span><span>▣</span><span>▢</span><span>✣</span></aside>
+      {helpOpen && <Modal title="About lists" onClose={() => setHelpOpen(false)}><div className="workflow-help-content"><p>Lists help you find and organize people by combining rules such as demographics, membership, and profile activity. Save a list to reuse it as your community changes.</p><button className="button button-primary" onClick={() => setHelpOpen(false)}>Got it</button></div></Modal>}
     </section>
   );
 }
@@ -1437,10 +2150,64 @@ function ConditionFieldPicker({ condition, label, onSelect }) {
   );
 }
 
+function ListSubjectPicker({ value, label, onSelect }) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef(null);
+  const selectedSubject = listRuleSubjects.find((subject) => subject.value === value) || listRuleSubjects[4];
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const closeOnOutsideClick = (event) => {
+      if (!rootRef.current?.contains(event.target)) setOpen(false);
+    };
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", closeOnOutsideClick);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("mousedown", closeOnOutsideClick);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [open]);
+
+  return (
+    <div className="list-subject-picker" ref={rootRef}>
+      <button
+        type="button"
+        className="list-subject-picker-trigger"
+        aria-label={label}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <span>{selectedSubject.label}</span><span aria-hidden="true">{open ? "⌃" : "⌄"}</span>
+      </button>
+      {open && <div className="list-subject-menu" role="listbox" aria-label="Available Planning Center applications">
+        {listRuleSubjects.map((subject) => (
+          <button
+            type="button"
+            role="option"
+            aria-selected={value === subject.value}
+            className="list-subject-option"
+            key={subject.value}
+            disabled={subject.unavailable}
+            title={subject.unavailable ? `${subject.label} filters are not available in this build.` : subject.label}
+            onClick={() => { onSelect(subject); setOpen(false); }}
+          >
+            <span>{subject.label}</span>
+            {value === subject.value && <span className="list-subject-check" aria-hidden="true">✓</span>}
+          </button>
+        ))}
+      </div>}
+    </div>
+  );
+}
+
 function ListBuilder({ draft, onChange, onSave, onCancel, busy }) {
   const [helpOpen, setHelpOpen] = useState(false);
   const [aiInfoOpen, setAiInfoOpen] = useState(false);
-  const [aiVisible, setAiVisible] = useState(true);
+  const [noticeVisible, setNoticeVisible] = useState(true);
   const [previewCount, setPreviewCount] = useState(null);
   const [previewError, setPreviewError] = useState("");
   const requestSequence = useRef(0);
@@ -1569,88 +2336,106 @@ function ListBuilder({ draft, onChange, onSave, onCancel, busy }) {
       <header className="list-builder-heading">
         <input aria-label="List name" value={draft.name} maxLength="140" onChange={(event) => onChange((current) => ({ ...current, name: event.target.value }))} />
       </header>
-      <div className={`list-builder-workspace${draft.rules.length ? " has-rules" : ""}`}>
-        {draft.rules.length === 0 ? (
-          <div className="list-start-prompt">
-            <p>Start your list by adding a rule.</p>
-            <button type="button" className="list-add-rule-button" onClick={addRule}>＋ Add rule</button>
-            <p className="list-learn-more">New to lists? <button type="button" onClick={() => setHelpOpen(true)}>Learn more.</button></p>
+      <div className="list-builder-body">
+        {noticeVisible && <div className="list-builder-notice" role="status">
+          <span aria-hidden="true">🎨</span>
+          <p>We've refreshed the list building interface to highlight and clarify available settings—check it out below!</p>
+          <button type="button" aria-label="Dismiss notice" onClick={() => setNoticeVisible(false)}>×</button>
+        </div>}
+        <section className="list-builder-rules-intro">
+          <h2>Rules and conditions</h2>
+          <p>Define who ends up on this list with your criteria below.</p>
+        </section>
+        <section className="list-results-settings" aria-label="List result settings">
+          <h3>Results should show</h3>
+          <div className="list-results-controls">
+            <div className="list-results-options">
+              <select aria-label="Rule match behavior" value={draft.match_mode} onChange={(event) => onChange((current) => ({ ...current, match_mode: event.target.value }))}>
+                <option value="all">exact matches</option>
+                <option value="any">any matching rule</option>
+              </select>
+              <label className="list-inactive-option"><input type="checkbox" checked={draft.include_inactive} onChange={(event) => onChange((current) => ({ ...current, include_inactive: event.target.checked }))} /> Include inactive profiles</label>
+            </div>
+            <p>{draft.match_mode === "all" ? "Your list will include exact matches only." : "Your list will include people who match any of the rules below."}</p>
           </div>
-        ) : (
-          <div className="list-rules-area">
-            {draft.rules.map((rule, index) => {
-              return (
-                <article className="list-rule-group" key={`rule-${index}`}>
-                  <header className="list-rule-heading">
-                    <strong>Rule {index + 1}</strong>
-                    <div className="list-rule-actions">
-                      <button type="button" onClick={() => duplicateRule(index)}>⊞ Duplicate rule</button>
-                      <button type="button" className="delete" onClick={() => removeRule(index)}>▣ Delete rule</button>
+        </section>
+        <div className={`list-builder-workspace${draft.rules.length ? " has-rules" : ""}`}>
+          {draft.rules.length === 0 ? (
+            <div className="list-start-prompt">
+              <p>Start your list by adding a rule.</p>
+              <button type="button" className="list-add-rule-button" onClick={addRule}>＋ Add rule</button>
+              <p className="list-learn-more">New to lists? <button type="button" onClick={() => setHelpOpen(true)}>Learn more.</button></p>
+            </div>
+          ) : (
+            <div className="list-rules-area">
+              {draft.rules.map((rule, index) => {
+                return (
+                  <article className="list-rule-group" key={`rule-${index}`}>
+                    <header className="list-rule-heading">
+                      <strong>Rule {index + 1}</strong>
+                      <div className="list-rule-actions">
+                        <button type="button" onClick={() => duplicateRule(index)}>⊞ Duplicate rule</button>
+                        <button type="button" className="delete" onClick={() => removeRule(index)}>▣ Delete rule</button>
+                      </div>
+                    </header>
+                    <div className="list-rule-toolbar">
+                      <div className="list-rule-inclusion-toggle" role="group" aria-label={`Rule ${index + 1} action`}>
+                        <button type="button" className={rule.include ? "selected" : ""} aria-pressed={rule.include} onClick={() => updateRule(index, { include: true })}>Include</button>
+                        <button type="button" className={!rule.include ? "selected" : ""} aria-pressed={!rule.include} onClick={() => updateRule(index, { include: false })}>Exclude</button>
+                      </div>
+                      <ListSubjectPicker
+                        label={`Rule ${index + 1} product`}
+                        value={rule.subject}
+                        onSelect={(subject) => updateRule(index, { subject: subject.value })}
+                      />
+                      {renderFieldSelect(index, 0, rule.conditions[0], `Select a condition for rule ${index + 1}`)}
                     </div>
-                  </header>
-                  <div className="list-rule-toolbar">
-                    <select className={`list-rule-inclusion${rule.include ? "" : " exclude"}`} aria-label={`Rule ${index + 1} action`} value={rule.include ? "include" : "exclude"} onChange={(event) => updateRule(index, { include: event.target.value === "include" })}>
-                      <option value="include">＋ include</option>
-                      <option value="exclude">− exclude</option>
-                    </select>
-                    <select className="list-rule-subject" aria-label={`Rule ${index + 1} type`} value={rule.subject} onChange={(event) => updateRule(index, { subject: event.target.value })}>
-                      <option value="people">People</option>
-                    </select>
-                    {renderFieldSelect(index, 0, rule.conditions[0], `Select a condition for rule ${index + 1}`)}
-                  </div>
-                  <div className="list-condition-list">
-                    {rule.conditions.map((condition, conditionIndex) => {
-                      if (!condition.field && conditionIndex === 0) return null;
-                      if (!condition.field) {
+                    <div className="list-condition-list">
+                      {rule.conditions.map((condition, conditionIndex) => {
+                        if (!condition.field && conditionIndex === 0) return null;
+                        if (!condition.field) {
+                          return (
+                            <div className="list-condition-detail" key={`condition-${conditionIndex}`}>
+                              {renderFieldSelect(index, conditionIndex, condition, `Select condition ${conditionIndex + 1} for rule ${index + 1}`)}
+                              <button type="button" aria-label={`Remove condition ${conditionIndex + 1} from rule ${index + 1}`} onClick={() => removeCondition(index, conditionIndex)}>×</button>
+                            </div>
+                          );
+                        }
+                        const field = listRuleFields.find((item) => item.value === condition.field) || listRuleFields[0];
                         return (
                           <div className="list-condition-detail" key={`condition-${conditionIndex}`}>
-                            {renderFieldSelect(index, conditionIndex, condition, `Select condition ${conditionIndex + 1} for rule ${index + 1}`)}
+                            {conditionIndex > 0 && renderFieldSelect(index, conditionIndex, condition, `Select condition ${conditionIndex + 1} for rule ${index + 1}`)}
+                            <select aria-label={`Condition operator ${index + 1}-${conditionIndex + 1}`} value={condition.operator} onChange={(event) => updateCondition(index, conditionIndex, { operator: event.target.value, value: "" })}>
+                              {listRuleOperators[field.type].map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                            </select>
+                            {renderValueControl(index, conditionIndex, condition, field)}
                             <button type="button" aria-label={`Remove condition ${conditionIndex + 1} from rule ${index + 1}`} onClick={() => removeCondition(index, conditionIndex)}>×</button>
                           </div>
                         );
-                      }
-                      const field = listRuleFields.find((item) => item.value === condition.field) || listRuleFields[0];
-                      return (
-                        <div className="list-condition-detail" key={`condition-${conditionIndex}`}>
-                          {conditionIndex > 0 && renderFieldSelect(index, conditionIndex, condition, `Select condition ${conditionIndex + 1} for rule ${index + 1}`)}
-                          <select aria-label={`Condition operator ${index + 1}-${conditionIndex + 1}`} value={condition.operator} onChange={(event) => updateCondition(index, conditionIndex, { operator: event.target.value, value: "" })}>
-                            {listRuleOperators[field.type].map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                          </select>
-                          {renderValueControl(index, conditionIndex, condition, field)}
-                          <button type="button" aria-label={`Remove condition ${conditionIndex + 1} from rule ${index + 1}`} onClick={() => removeCondition(index, conditionIndex)}>×</button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                  <button type="button" className="list-add-condition-button" onClick={() => addCondition(index)}>＋ Add condition</button>
-                </article>
-              );
-            })}
-            <button type="button" className="list-add-rule-button" onClick={addRule}>＋ Add rule</button>
-            {rulesReady && <p className={`list-preview-count${previewError ? " has-error" : ""}`} role="status">{previewError || (previewCount === null ? "Checking matching profiles…" : `${previewCount} ${previewCount === 1 ? "person" : "people"} match these rules`)}</p>}
-          </div>
-        )}
-        {aiVisible && draft.rules.length > 0 && <button type="button" className="list-ai-pill" onClick={() => setAiInfoOpen(true)}>✣ Create list rules with AI</button>}
-        {aiVisible && draft.rules.length === 0 && <aside className="list-ai-card">
-          <button type="button" className="list-ai-close" aria-label="Dismiss AI list helper" onClick={() => setAiVisible(false)}>×</button>
-          <h2>Create list rules with AI</h2>
-          <small>An experiment by ✦ piplabs</small>
-          <p>Describe who you’re looking for and get help creating list rules and conditions.</p>
-          <button type="button" className="list-ai-try" onClick={() => setAiInfoOpen(true)}>Try it out</button>
-          <div className="list-ai-art" aria-hidden="true"><div className="list-ai-art-top">people <span>⌄</span></div><b>People to include</b><i /><i /><i /></div>
-        </aside>}
+                      })}
+                    </div>
+                    <button type="button" className="list-add-condition-button" onClick={() => addCondition(index)}>＋ Add condition</button>
+                  </article>
+                );
+              })}
+              <button type="button" className="list-add-rule-button" onClick={addRule}>＋ Add rule</button>
+              {rulesReady && <p className={`list-preview-count${previewError ? " has-error" : ""}`} role="status">{previewError || (previewCount === null ? "Checking matching profiles…" : `${previewCount} ${previewCount === 1 ? "person" : "people"} match these rules`)}</p>}
+            </div>
+          )}
+          <button type="button" className="list-ai-pill" onClick={() => setAiInfoOpen(true)}>✣ Create list rules with AI</button>
+        </div>
+        <div className="list-builder-actions">
+          <span className="list-builder-spacer" />
+          <button type="button" className="list-cancel-button" onClick={onCancel}>Cancel</button>
+          <button type="button" className="list-save-button" disabled={busy || !draft.name.trim() || !rulesReady && draft.rules.length > 0} onClick={() => onSave(draft)}>{busy ? "Saving…" : "Save"}</button>
+        </div>
       </div>
-      <footer className="list-builder-footer">
-        <strong>Results will show:</strong>
-        <select aria-label="Rule match behavior" value={draft.match_mode} onChange={(event) => onChange((current) => ({ ...current, match_mode: event.target.value }))}>
-          <option value="all">exact matches</option>
-          <option value="any">any matching rule</option>
-        </select>
-        <label className="list-inactive-option"><input type="checkbox" checked={draft.include_inactive} onChange={(event) => onChange((current) => ({ ...current, include_inactive: event.target.checked }))} /> Include inactive profiles</label>
-        <span className="list-builder-spacer" />
-        <button type="button" className="list-cancel-button" onClick={onCancel}>Cancel</button>
-        <button type="button" className="list-save-button" disabled={busy || !draft.name.trim() || !rulesReady && draft.rules.length > 0} onClick={() => onSave(draft)}>{busy ? "Saving…" : "Save"}</button>
+      <footer className="list-builder-page-footer">
+        <div className="lists-footer-links"><span>Privacy Policy</span><span>Terms of Service</span><span>Help</span></div>
+        <span className="lists-footer-brand"><b aria-hidden="true">▣</b> planning center</span>
+        <div className="lists-footer-account"><span>Org Community</span><span>User Admin</span></div>
       </footer>
+      <aside className="list-builder-utility-rail" aria-hidden="true"><span>?</span><span>♧</span><span>▣</span><span>▢</span><span>✣</span></aside>
       {helpOpen && <Modal title="About lists" onClose={() => setHelpOpen(false)}><div className="workflow-help-content"><p>Lists are saved groups of people based on rules you choose. Add one or more rules, then choose whether people must match every rule or any rule. Your list updates as profiles change.</p><button className="button button-primary" onClick={() => setHelpOpen(false)}>Got it</button></div></Modal>}
       {aiInfoOpen && <Modal title="AI list rules" onClose={() => setAiInfoOpen(false)}><div className="workflow-help-content"><p>AI-generated rules aren’t connected in this local build yet. You can create and preview your list rules with the Add rule button.</p><button className="button button-primary" onClick={() => { setAiInfoOpen(false); if (!draft.rules.length) addRule(); }}>Add a rule</button></div></Modal>}
     </section>

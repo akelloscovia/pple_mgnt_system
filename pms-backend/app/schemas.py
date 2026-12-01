@@ -129,3 +129,24 @@ class FormCreate(NamedResourceCreate):
     login_required: bool = False
     notify_submitter: bool = False
     allow_household_members: bool = False
+
+
+class EmailLoginRequest(BaseModel):
+    email: EmailStr
+
+
+class EmailLoginVerify(BaseModel):
+    email: EmailStr
+    code: str = Field(pattern=r"^\d{6}$")
+
+
+class MemberContactUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    phone: str | None = Field(default=None, max_length=40)
+    street_line_1: str | None = Field(default=None, max_length=180)
+    street_line_2: str | None = Field(default=None, max_length=180)
+    city: str | None = Field(default=None, max_length=100)
+    state: str | None = Field(default=None, max_length=100)
+    zip: str | None = Field(default=None, max_length=24)
+    country_code: str | None = Field(default=None, max_length=2)

@@ -8,7 +8,9 @@ FastAPI service backed by SQLite by default. The models follow the supplied peop
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-uvicorn app.main:app --reload
+Copy-Item .env.example .env
+# Fill in the local .env values before using email sign-in.
+uvicorn app.main:app --reload --env-file .env
 ```
 
 The API is available at `http://127.0.0.1:8000`, with interactive docs at `/docs`. The database is created as `pms.sqlite3` in this folder. Set `PMS_DATABASE_URL` to use another SQLAlchemy database URL. Startup creates a generic organization and directory settings only; it does not create sample people or contact information. Add profiles from the frontend when you are ready.
@@ -17,19 +19,24 @@ Forms support open, closed, archived, and recently deleted states through `PATCH
 
 Saved lists store rule criteria, whether all or any rules must match, and whether inactive profiles are included. `POST /api/lists/preview` returns the current matching profile count without saving a list; `POST /api/lists` persists the list criteria. SQLite startup adds these settings to existing lists tables.
 
-## Church Center email sign-in
+## Church Center email and password sign-in
 
-The public Church Center login uses email one-time codes. Before starting the backend, configure:
+The public Church Center login uses an email and password. Signing in does not require an email code or link. A one-time email link is used only when a user first sets or later resets their password; the link expires after 10 minutes and can only be used once. Configure:
 
 - `PMS_AUTH_SECRET`: a persistent random secret of at least 32 bytes. Generate one with `py -c "import secrets; print(secrets.token_urlsafe(48))"`.
+- `PMS_AUTH_ALLOW_ANY_CREDENTIALS_LOCAL=true` enables a temporary local-testing sign-in that accepts any valid email and non-empty password. It only works when the request client, request host, and `PMS_AUTH_PUBLIC_URL` are all loopback addresses. Keep it unset or `false` outside local development; it is disabled by default.
+- `PMS_AUTH_PUBLIC_URL`: the public frontend origin used in email links (defaults to `http://127.0.0.1:5173` for local development).
 - `PMS_SMTP_HOST`, `PMS_SMTP_PORT`, and `PMS_EMAIL_FROM`.
 - `PMS_SMTP_USER` and `PMS_SMTP_PASSWORD` when the SMTP server requires authentication.
 - `PMS_SMTP_STARTTLS` (defaults to `true`) or `PMS_SMTP_USE_SSL` (defaults to `false`).
+- `PMS_AUTH_EMAIL_MODE=console` to print password setup/reset links in the backend terminal during local development instead of sending email. The default is `smtp`; do not enable console delivery in production.
 - `PMS_AUTH_COOKIE_SECURE=true` when TLS is terminated by a reverse proxy. Loopback HTTP development defaults to a non-secure cookie.
 - `PMS_ADMIN_EMAILS`: comma-separated email addresses of staff administrators. Allowlisted admins can sign in without a People record to bootstrap access; other member accounts must match a People record.
 
-Keep SMTP credentials, the signing secret, and the admin allowlist in the local environment or secret manager; do not commit them. Member login codes are sent only to email addresses matched to exactly one non-deleted People record. Successful verification links the sign-in account to that profile. Allowlisted administrators are the sole exception and can create an admin-only account to bootstrap the staff application. Other unknown or ambiguous addresses receive no email and get the same generic response as eligible addresses. Codes expire after 10 minutes, allow five attempts, and can be requested once per minute. Successful sign-in uses a 12-hour HttpOnly cookie.
+Keep SMTP credentials, the signing secret, and the admin allowlist in the local environment or secret manager; do not commit them. Password setup/reset links are sent only to email addresses matched to exactly one non-deleted People record. Following a link sets or resets the password and verifies the linked email. Allowlisted administrators are the sole exception and can create an admin-only account to bootstrap the staff application. Other unknown or ambiguous addresses receive no email and get the same generic response as eligible addresses. Links expire after 10 minutes and can be requested once per minute. Sessions use a 12-hour HttpOnly cookie.
 
-The auth endpoints are `POST /api/auth/email/request`, `POST /api/auth/email/verify`, `GET /api/auth/me`, and `POST /api/auth/logout`. The staff application API requires an authenticated email in `PMS_ADMIN_EMAILS`; member sessions can view their own profile and household at `GET /api/member/profile` and update their phone/address through `PATCH /api/member/profile`. The verified sign-in email is read-only in the member portal. Public Church Center pages and `/api/health` remain public. If SMTP or the signing secret is missing, sign-in fails explicitly rather than pretending that a code was sent.
+For Brevo, copy `.env.example` to `.env`, verify your sender address with Brevo, and retrieve the SMTP login and SMTP key from Brevo's **SMTP & API** settings. Set `PMS_EMAIL_FROM` to your verified sender address, `PMS_SMTP_USER` to the SMTP login, and `PMS_SMTP_PASSWORD` to the SMTP key (not an API key). The template uses Brevo's SMTP relay with STARTTLS on port 587. Keep `.env` local and restart the backend after changing it. See [Brevo's SMTP relay documentation](https://developers.brevo.com/docs/smtp-integration) for credential and connection details.
+
+The auth endpoints are `POST /api/auth/password/login`, `POST /api/auth/email/request` (setup/reset link), `POST /api/auth/password/setup`, `GET /api/auth/me`, and `POST /api/auth/logout`. The staff application API requires an authenticated email in `PMS_ADMIN_EMAILS`; member sessions can view their own profile and household at `GET /api/member/profile` and update their phone/address through `PATCH /api/member/profile`. The verified sign-in email is read-only in the member portal. Public Church Center pages and `/api/health` remain public. If SMTP or the signing secret is missing, password setup/reset fails explicitly rather than pretending that a link was sent.
 
 Run the auth unit tests from this directory with `python -m unittest discover -s tests`.

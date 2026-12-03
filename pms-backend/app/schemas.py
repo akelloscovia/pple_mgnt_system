@@ -135,9 +135,24 @@ class EmailLoginRequest(BaseModel):
     email: EmailStr
 
 
-class EmailLoginVerify(BaseModel):
+class PasswordSetupLinkRequest(BaseModel):
+    token: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    password: str = Field(min_length=10, max_length=128)
+
+
+class PasswordLoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=128)
+
+
+class PasswordSetupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     email: EmailStr
     code: str = Field(pattern=r"^\d{6}$")
+    password: str = Field(min_length=10, max_length=128)
 
 
 class MemberContactUpdate(BaseModel):

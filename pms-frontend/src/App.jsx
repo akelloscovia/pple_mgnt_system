@@ -211,6 +211,13 @@ function StaffAccessGate({ children }) {
     return () => { active = false; };
   }, []);
 
+  useEffect(() => {
+    if (!loading && !error && !session?.authenticated) {
+      const next = encodeURIComponent(`${window.location.pathname}${window.location.search}`);
+      window.location.replace(`/church-center/login?next=${next}`);
+    }
+  }, [loading, error, session]);
+
   async function signOut() {
     setError("");
     try {
@@ -232,13 +239,7 @@ function StaffAccessGate({ children }) {
     </main>;
   }
   if (!session?.authenticated) {
-    const next = encodeURIComponent(`${window.location.pathname}${window.location.search}`);
-    return <main className="staff-access-gate">
-      <h1>Staff sign-in required</h1>
-      <p>Sign in with an email approved for staff access to open the People Management application.</p>
-      <a className="staff-access-primary" href={`/church-center/login?next=${next}`}>Continue with email</a>
-      <a href="/church-center/announcements">Visit Church Center</a>
-    </main>;
+    return <main className="staff-access-gate" role="status"><p>Opening secure sign-in…</p></main>;
   }
   if (session.user?.role !== "admin") {
     return <main className="staff-access-gate">
@@ -1456,11 +1457,16 @@ function ChurchCenterPublicFormPage() {
 
 function ChurchCenterPublicPage() {
   const section = window.location.pathname.split("/").filter(Boolean).pop();
+  const initialPasswordSetupToken = new URLSearchParams(window.location.search).get("token") || "";
   const [loginEmail, setLoginEmail] = useState("");
-  const [loginCode, setLoginCode] = useState("");
+  const [passwordSetupToken, setPasswordSetupToken] = useState(initialPasswordSetupToken);
+  const [loginPassword, setLoginPassword] = useState("");
+  const [setupPasswordValue, setSetupPasswordValue] = useState("");
+  const [confirmSetupPassword, setConfirmSetupPassword] = useState("");
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [loginUser, setLoginUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
-  const [loginStep, setLoginStep] = useState("email");
+  const [loginStep, setLoginStep] = useState(initialPasswordSetupToken ? "set-password" : "login");
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState("");
   const [loginNotice, setLoginNotice] = useState("");
@@ -1482,7 +1488,7 @@ function ChurchCenterPublicPage() {
     setAuthLoading(true);
     api("/auth/me", { credentials: "include" })
       .then((result) => {
-        if (active) setLoginUser(result.authenticated ? result.user : null);
+        if (active) setLoginUser(result.authenticated && !initialPasswordSetupToken ? result.user : null);
       })
       .catch((reason) => {
         if (active) {
@@ -1494,21 +1500,45 @@ function ChurchCenterPublicPage() {
         if (active) setAuthLoading(false);
       });
     return () => { active = false; };
-  }, [section]);
+  }, [initialPasswordSetupToken, section]);
 
-  async function sendLoginCode(event) {
+  async function signInWithPassword(event) {
     event.preventDefault();
     setLoginBusy(true);
     setLoginError("");
     setLoginNotice("");
     try {
-      await api("/auth/email/request", {
+      const result = await api("/auth/password/login", {
+        method: "POST",
+        body: jsonBody({ email: loginEmail, password: loginPassword }),
+        credentials: "include",
+      });
+      setLoginUser(result.user);
+      setLoginStep("signed-in");
+    } catch (reason) {
+      setLoginError(reason.message === "Email or password is incorrect."
+        ? "Email or password is incorrect. If this is your first sign-in, use “Set up or reset password” below."
+        : reason.message);
+    } finally {
+      setLoginBusy(false);
+    }
+  }
+
+  async function sendPasswordSetupLink(event) {
+    event.preventDefault();
+    setLoginBusy(true);
+    setLoginError("");
+    setLoginNotice("");
+    try {
+      const result = await api("/auth/email/request", {
         method: "POST",
         body: jsonBody({ email: loginEmail }),
         credentials: "include",
       });
-      setLoginStep("code");
-      setLoginNotice("If this address can receive email, a sign-in code has been sent.");
+      setLoginStep("setup-link-sent");
+      setLoginNotice(result.delivery_mode === "console"
+        ? "In local development, password setup links are printed in the backend terminal."
+        : "If this address is eligible, a password setup link has been sent. It expires in 10 minutes.");
     } catch (reason) {
       setLoginError(reason.message);
     } finally {
@@ -1516,24 +1546,47 @@ function ChurchCenterPublicPage() {
     }
   }
 
-  async function verifyLoginCode(event) {
+  async function finishPasswordSetup(event) {
     event.preventDefault();
+    if (setupPasswordValue !== confirmSetupPassword) {
+      setLoginError("The passwords don’t match.");
+      return;
+    }
     setLoginBusy(true);
     setLoginError("");
     setLoginNotice("");
     try {
-      const result = await api("/auth/email/verify", {
+      const result = await api("/auth/password/setup", {
         method: "POST",
-        body: jsonBody({ email: loginEmail, code: loginCode }),
+        body: jsonBody({ token: passwordSetupToken, password: setupPasswordValue }),
         credentials: "include",
       });
       setLoginUser(result.user);
       setLoginStep("signed-in");
+      setPasswordSetupToken("");
+      setLoginPassword("");
+      setSetupPasswordValue("");
+      setConfirmSetupPassword("");
+      const url = new URL(window.location.href);
+      url.searchParams.delete("token");
+      window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
     } catch (reason) {
       setLoginError(reason.message);
     } finally {
       setLoginBusy(false);
     }
+  }
+
+  function useAnotherEmail() {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("token");
+    window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+    setPasswordSetupToken("");
+    setSetupPasswordValue("");
+    setConfirmSetupPassword("");
+    setLoginStep("setup-email");
+    setLoginError("");
+    setLoginNotice("");
   }
 
   async function signOut() {
@@ -1542,8 +1595,11 @@ function ChurchCenterPublicPage() {
     try {
       await api("/auth/logout", { method: "POST", credentials: "include" });
       setLoginUser(null);
-      setLoginCode("");
-      setLoginStep("email");
+      setLoginPassword("");
+      setSetupPasswordValue("");
+      setConfirmSetupPassword("");
+      setPasswordSetupToken("");
+      setLoginStep("login");
       setLoginNotice("You have been signed out.");
     } catch (reason) {
       setLoginError(reason.message);
@@ -1573,34 +1629,78 @@ function ChurchCenterPublicPage() {
       <ChurchCenterPublicHeader activePage={section} user={loginUser} />
       {section === "login"
         ? <main className="cc-public-login-main">
-          <section className="cc-public-login">
-            <h1>River Jordan Ministries</h1>
-            {loginUser
-              ? <div className="cc-public-login-success">
-                <p>You’re signed in as <strong>{loginUser.email}</strong>.</p>
-                <a className="cc-public-next" href={loginDestination()}>{loginUser.role === "admin" ? "Continue to staff app" : "Open my profile"}</a>
-                <button className="cc-public-next" type="button" disabled={loginBusy} onClick={signOut}>{loginBusy ? "Signing out…" : "Sign out"}</button>
-              </div>
-              : loginStep === "code"
-                ? <form onSubmit={verifyLoginCode}>
-                  <p><strong>Check your email.</strong><br />Enter the six-digit code sent to {loginEmail}.</p>
-                  <label className="cc-public-sr-only" htmlFor="church-center-code">Sign-in code</label>
-                  <input id="church-center-code" type="text" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength="6" value={loginCode} onChange={(event) => setLoginCode(event.target.value)} placeholder="000000" required />
-                  <button className="cc-public-next" type="submit" disabled={loginBusy}>{loginBusy ? "Verifying…" : "Verify code"}</button>
-                  <div className="cc-public-login-actions">
-                    <button className="cc-public-email-login" type="button" disabled={loginBusy} onClick={(event) => sendLoginCode(event)}>{loginBusy ? "Sending…" : "Resend code"}</button>
-                    <button className="cc-public-email-login" type="button" disabled={loginBusy} onClick={() => { setLoginCode(""); setLoginStep("email"); setLoginError(""); setLoginNotice(""); }}>Use a different email</button>
-                  </div>
-                </form>
-                : <form onSubmit={sendLoginCode}>
-                  <p><strong>Enter your email address to continue.</strong><br />We’ll email you a one-time sign-in code.</p>
-                  <label className="cc-public-sr-only" htmlFor="church-center-email">Email address</label>
-                  <input id="church-center-email" type="email" autoComplete="email" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} placeholder="you@example.com" required />
-                  <button className="cc-public-next" type="submit" disabled={loginBusy}>{loginBusy ? "Sending…" : "Send sign-in code"}</button>
-                </form>}
-            {loginError && <p className="cc-public-login-error" role="alert">{loginError}</p>}
-            {loginNotice && <p className="cc-public-login-notice" role="status">{loginNotice}</p>}
-            <p className="cc-public-login-legal">By continuing, you agree to our <a href="#terms" onClick={(event) => event.preventDefault()}>Terms of Service</a> and <a href="#privacy" onClick={(event) => event.preventDefault()}>Privacy Policy</a>.</p>
+          <section className="cc-login-card">
+            <aside className="cc-login-welcome">
+              <div className="cc-login-monogram" aria-hidden="true">RJ</div>
+              <p className="cc-login-welcome-label">RIVER JORDAN MINISTRIES</p>
+              <h1>A place to grow together.</h1>
+              <p>Stay connected with your church community, wherever life takes you.</p>
+              <div className="cc-login-welcome-mark" aria-hidden="true"><span /><span /></div>
+            </aside>
+            <div className="cc-login-content">
+              {loginUser
+                ? <div className="cc-login-success">
+                  <span className="cc-login-eyebrow">YOU’RE SIGNED IN</span>
+                  <h2>Welcome back</h2>
+                  <p>You’re signed in as <strong>{loginUser.email}</strong>.</p>
+                  <a className="cc-login-submit" href={loginDestination()}>{loginUser.role === "admin" ? "Continue to staff app" : "Open my profile"}</a>
+                  <button className="cc-login-back" type="button" disabled={loginBusy} onClick={signOut}>{loginBusy ? "Signing out…" : "Sign out"}</button>
+                </div>
+                : <>
+                  <header className="cc-login-heading">
+                    <span className="cc-login-eyebrow">{loginStep === "login" ? "MEMBER & STAFF PORTAL" : "ACCOUNT SECURITY"}</span>
+                    <h2>{loginStep === "login" ? "Welcome back" : loginStep === "setup-email" ? "Set up or reset password" : loginStep === "setup-link-sent" ? "Check your email" : "Choose a password"}</h2>
+                    <p>{loginStep === "login"
+                      ? "Sign in with your email and password."
+                      : loginStep === "setup-email"
+                        ? "We’ll email a secure link to set or reset your password."
+                        : loginStep === "setup-link-sent"
+                          ? "If this address is eligible, a password setup link has been sent."
+                          : "Choose a new password. The setup link works once and expires in 10 minutes."}</p>
+                  </header>
+                  {loginStep === "login"
+                    ? <form className="cc-login-form" onSubmit={signInWithPassword}>
+                      <label className="cc-login-field" htmlFor="church-center-email">
+                        <span>Email address</span>
+                        <input id="church-center-email" type="email" autoComplete="username" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} placeholder="you@example.com" required />
+                      </label>
+                      <label className="cc-login-field" htmlFor="church-center-password">
+                        <span>Password</span>
+                        <span className="cc-login-password-wrap">
+                          <input id="church-center-password" type={showLoginPassword ? "text" : "password"} autoComplete="current-password" value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} placeholder="Enter your password" required />
+                          <button type="button" onClick={() => setShowLoginPassword((visible) => !visible)} aria-label={showLoginPassword ? "Hide password" : "Show password"}>{showLoginPassword ? "Hide" : "Show"}</button>
+                        </span>
+                      </label>
+                      <button className="cc-login-submit" type="submit" disabled={loginBusy}>{loginBusy ? "Signing in…" : "Sign in"}</button>
+                      <button className="cc-login-link" type="button" disabled={loginBusy} onClick={() => { setLoginStep("setup-email"); setLoginError(""); setLoginNotice(""); }}>Set up or reset password</button>
+                    </form>
+                    : loginStep === "set-password"
+                      ? <form className="cc-login-form" onSubmit={finishPasswordSetup}>
+                        <label className="cc-login-field" htmlFor="password-setup-password">
+                          <span>New password</span>
+                          <input id="password-setup-password" type="password" autoComplete="new-password" minLength={10} maxLength={128} value={setupPasswordValue} onChange={(event) => setSetupPasswordValue(event.target.value)} placeholder="At least 10 characters" required />
+                        </label>
+                        <label className="cc-login-field" htmlFor="password-setup-confirm">
+                          <span>Confirm new password</span>
+                          <input id="password-setup-confirm" type="password" autoComplete="new-password" minLength={10} maxLength={128} value={confirmSetupPassword} onChange={(event) => setConfirmSetupPassword(event.target.value)} placeholder="Re-enter your password" required />
+                        </label>
+                        <p className="cc-login-password-hint">Use at least 10 characters.</p>
+                        <button className="cc-login-submit" type="submit" disabled={loginBusy}>{loginBusy ? "Saving password…" : "Set password"}</button>
+                        <button className="cc-login-back" type="button" disabled={loginBusy} onClick={useAnotherEmail}>Request a new setup link</button>
+                      </form>
+                      : <form className="cc-login-form" onSubmit={sendPasswordSetupLink}>
+                        <label className="cc-login-field" htmlFor="password-setup-email">
+                          <span>Email address</span>
+                          <input id="password-setup-email" type="email" autoComplete="email" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} placeholder="you@example.com" required />
+                        </label>
+                        <button className="cc-login-submit" type="submit" disabled={loginBusy}>{loginBusy ? "Sending link…" : loginStep === "setup-link-sent" ? "Send another link" : "Email setup link"}</button>
+                        <button className="cc-login-back" type="button" disabled={loginBusy} onClick={() => { setLoginStep("login"); setLoginError(""); setLoginNotice(""); }}>Back to sign in</button>
+                      </form>}
+                  {loginError && <p className="cc-login-message cc-login-error" role="alert">{loginError}</p>}
+                  {loginNotice && <p className="cc-login-message cc-login-notice" role="status">{loginNotice}</p>}
+                  <p className="cc-login-privacy"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M8 1.5 13 3.4v4.1c0 3.3-2.1 5.7-5 7-2.9-1.3-5-3.7-5-7V3.4l5-1.9Zm0 1.3L4.2 4.2v3.3c0 2.5 1.5 4.4 3.8 5.6 2.3-1.2 3.8-3.1 3.8-5.6V4.2L8 2.8Zm-.7 6.7L5.5 7.7l-.9.9 2.7 2.7 4.1-4.1-.9-.9-3.2 3.2Z" /></svg> Your account is protected and your information stays private.</p>
+                </>}
+            </div>
           </section>
         </main>
         : section === "profile"

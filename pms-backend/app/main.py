@@ -144,6 +144,10 @@ def default_org(db: Session):
 @app.on_event("startup")
 def initialize_database():
     Base.metadata.create_all(bind=engine)
+    auth_user_columns = {column["name"] for column in inspect(engine).get_columns("auth_users")}
+    if "password_hash" not in auth_user_columns:
+        with engine.begin() as connection:
+            connection.exec_driver_sql("ALTER TABLE auth_users ADD COLUMN password_hash VARCHAR(256)")
     if engine.dialect.name == "sqlite":
         auth_user_columns = {column["name"] for column in inspect(engine).get_columns("auth_users")}
         with engine.begin() as connection:

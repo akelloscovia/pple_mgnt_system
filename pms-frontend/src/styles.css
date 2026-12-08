@@ -84,12 +84,12 @@ button:disabled { cursor: wait; opacity: .7; }
 .avatar { width: 68px; height: 68px; flex: 0 0 auto; display: grid; place-items: center; color: #fff; background: linear-gradient(145deg, #91b6e2, #5d8fc9); border: 4px solid #edf5ff; border-radius: 50%; font: 700 22px Manrope, sans-serif; }
 .avatar-small { width: 36px; height: 36px; border: 0; background: #e6f0fc; color: #4a78ae; font-size: 12px; }
 .main-panel { width: min(1470px, calc(100% - 64px)); flex: 1; margin: 24px auto 0; background: transparent; }
-.app-shell.axon-module-open .main-panel { display: flex; width: calc(100% - 32px); max-width: none; min-height: 0; flex-direction: column; margin: 8px 16px 16px; }
-.axon-module-frame { width: 100%; min-height: calc(100vh - 116px); flex: 1; border: 1px solid #e1e7ef; border-radius: 8px; background: #fff; }
-.axon-module-unconfigured { display: grid; min-height: 240px; align-content: center; justify-items: center; gap: 8px; padding: 24px; border: 1px solid #e1e7ef; border-radius: 8px; background: #fff; text-align: center; }
-.axon-module-unconfigured h2 { margin: 0; color: #25334a; font: 700 20px Manrope, sans-serif; }
-.axon-module-unconfigured p { max-width: 560px; margin: 0; color: #718198; font-size: 13px; line-height: 1.6; }
-.axon-module-unconfigured code { color: #345b88; }
+.app-shell.portal-module-open .main-panel { display: flex; width: calc(100% - 32px); max-width: none; min-height: 0; flex-direction: column; margin: 8px 16px 16px; }
+.portal-module-frame { width: 100%; min-height: calc(100vh - 116px); flex: 1; border: 1px solid #e1e7ef; border-radius: 8px; background: #fff; }
+.portal-module-unconfigured { display: grid; min-height: 240px; align-content: center; justify-items: center; gap: 8px; padding: 24px; border: 1px solid #e1e7ef; border-radius: 8px; background: #fff; text-align: center; }
+.portal-module-unconfigured h2 { margin: 0; color: #25334a; font: 700 20px Manrope, sans-serif; }
+.portal-module-unconfigured p { max-width: 560px; margin: 0; color: #718198; font-size: 13px; line-height: 1.6; }
+.portal-module-unconfigured code { color: #345b88; }
 .main-panel-overview { width: calc(100% - 70px); max-width: none; flex: 1; margin: 0 56px 0 2px; padding: 10px 18px 26px; border: 1px solid #e4e6e8; border-radius: 6px; background: #fff; }
 .main-panel-lists { width: calc(100% - 54px); max-width: none; min-height: calc(100vh - 50px); flex: 1; margin: 0 48px 0 6px; padding: 0; overflow: visible; border: 1px solid #e1e3e5; border-radius: 6px; background: #fff; }
 .main-panel-forms { width: calc(100% - 54px); max-width: none; min-height: calc(100vh - 50px); flex: 1; margin: 0 48px 0 6px; padding: 0; overflow: visible; border: 1px solid #e1e3e5; border-radius: 6px; background: #fff; }

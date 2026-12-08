@@ -8,11 +8,11 @@ const navigation = [
   { id: "workflows", label: "Workflows", glyph: "⇢" },
   { id: "forms", label: "Forms", glyph: "▤" },
   { id: "people", label: "People", glyph: "♧" },
-  { id: "axon", label: "AXON Health", glyph: "✚" },
+  { id: "stepstone", label: "Stepstone House", glyph: "⌂" },
 ];
 
-const axonPortalUrl = (() => {
-  const configuredUrl = import.meta.env.VITE_AXON_PORTAL_URL?.trim();
+const stepstonePortalUrl = (() => {
+  const configuredUrl = import.meta.env.VITE_STEPSTONE_PORTAL_URL?.trim();
   if (!configuredUrl) return null;
 
   try {
@@ -222,7 +222,7 @@ function StaffAccessGate({ children }) {
         if (active) setLoading(false);
       });
     return () => { active = false; };
-  }, [organizationName]);
+  }, []);
 
   useEffect(() => {
     if (!loading && !error && !session?.authenticated) {
@@ -709,12 +709,12 @@ function ManagementApp() {
     if (person) return `${person.membership_type || "Person"} · ${person.status}`;
     if (page === "people") return peopleTab === "people" ? "Manage the people in your community." : "Keep families and household members together.";
     if (page === "overview") return "A quick look at your community.";
-    if (page === "axon") return "Open AXON Health modules from your dashboard.";
+    if (page === "stepstone") return "Open Stepstone House from your dashboard.";
     return page === "lists" ? "Build and save groups of people." : page === "forms" ? "Collect information from your community." : "Guide people through important next steps.";
   }, [page, peopleTab, person]);
 
   return (
-    <div className={`app-shell${listDraft ? " list-builder-open" : ""}${page === "overview" ? " overview-open" : ""}${page === "lists" && !listDraft ? " lists-open" : ""}${page === "forms" && !formDraft ? " forms-open" : ""}${page === "axon" ? " axon-module-open" : ""}`}>
+    <div className={`app-shell${listDraft ? " list-builder-open" : ""}${page === "overview" ? " overview-open" : ""}${page === "lists" && !listDraft ? " lists-open" : ""}${page === "forms" && !formDraft ? " forms-open" : ""}${page === "stepstone" ? " portal-module-open" : ""}`}>
       <header className="topbar">
         <button className="brand" onClick={() => goTo("overview")} aria-label="Go to overview">
           <span className="brand-mark">✳</span><span>community<span className="brand-sub">PEOPLE</span></span>
@@ -760,11 +760,11 @@ function ManagementApp() {
         {error && <div className="alert" role="alert"><span>!</span>{error}<button onClick={() => setError("")}>×</button></div>}
         {loading && <div className="loading-bar" aria-label="Loading" />}
 
-        {page === "axon" && (axonPortalUrl
-          ? <iframe className="axon-module-frame" title="AXON Health portal" src={axonPortalUrl} />
-          : <section className="axon-module-unconfigured" role="status">
-            <h2>AXON Health is not configured</h2>
-            <p>Set <code>VITE_AXON_PORTAL_URL</code> to the AXON portal address, then rebuild or restart the PMS frontend.</p>
+        {page === "stepstone" && (stepstonePortalUrl
+          ? <iframe className="portal-module-frame" title="Stepstone House portal" src={stepstonePortalUrl} />
+          : <section className="portal-module-unconfigured" role="status">
+            <h2>Stepstone House is not configured</h2>
+            <p>Set <code>VITE_STEPSTONE_PORTAL_URL</code> to the Stepstone House address, then rebuild or restart the PMS frontend.</p>
           </section>)}
         {page === "overview" && <Overview dashboard={dashboard} onPerson={(id) => { setPage("people"); setPersonId(id); }} onAddPerson={() => { setPage("people"); setPersonId(null); setModal({ type: "person" }); }} onHouseholds={() => { setPage("people"); setPersonId(null); setPeopleTab("households"); }} onWorkflows={() => goTo("workflows")} />}
         {page === "people" && !person && (
@@ -843,7 +843,7 @@ function ManagementApp() {
           : <ListsPage resources={resources} onNewList={startNewList} />)}
         {page === "workflows" && <WorkflowsPage resources={resources} onNewWorkflow={() => setModal({ type: "resource" })} />}
       </main>
-      {!formDraft && !listDraft && page !== "lists" && page !== "forms" && page !== "axon" && <footer className={`footer${page === "overview" ? " overview-footer" : ""}`}><span>{dashboard.organization || "Organization"} People</span><span>People care starts with knowing names.</span></footer>}
+      {!formDraft && !listDraft && page !== "lists" && page !== "forms" && page !== "stepstone" && <footer className={`footer${page === "overview" ? " overview-footer" : ""}`}><span>{dashboard.organization || "Organization"} People</span><span>People care starts with knowing names.</span></footer>}
 
       {modal?.type === "person" && <PersonModal person={modal.person} onClose={() => setModal(null)} onSubmit={submitPerson} busy={busy} />}
       {modal?.type === "note" && <NoteModal onClose={() => setModal(null)} onSubmit={submitNote} busy={busy} />}

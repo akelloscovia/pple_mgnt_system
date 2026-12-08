@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, jsonBody } from "./api.js";
+import { api, API_BASE_URL, jsonBody } from "./api.js";
 import PublishingDashboard from "./PublishingDashboard.jsx";
 
 const navigation = [
@@ -102,7 +102,7 @@ const listRuleOperators = {
 };
 
 const emptyDashboard = {
-  organization: "Community",
+  organization: "",
   people_count: 0,
   inactive_count: 0,
   children_count: 0,
@@ -222,7 +222,7 @@ function StaffAccessGate({ children }) {
         if (active) setLoading(false);
       });
     return () => { active = false; };
-  }, []);
+  }, [organizationName]);
 
   useEffect(() => {
     if (!loading && !error && !session?.authenticated) {
@@ -728,8 +728,8 @@ function ManagementApp() {
         </nav>
         <div className="topbar-actions">
           <button className="search-shortcut" aria-label="Focus search" onClick={() => document.querySelector(".search-input")?.focus()}>⌕</button>
-          <span className="organization-pill">{dashboard.organization || "Community"} <span>⌄</span></span>
-          <Avatar name="Admin User" small />
+          <span className="organization-pill">{dashboard.organization || "Organization"} <span>⌄</span></span>
+          <Avatar name="" small />
         </div>
       </header>
 
@@ -742,7 +742,7 @@ function ManagementApp() {
           </div>
           {page === "people" && !person && peopleTab === "people" && (
             <div className="heading-actions">
-              <a className="button button-outline" href="http://127.0.0.1:8000/api/people/export.csv" download>↓ Export</a>
+              <a className="button button-outline" href={`${API_BASE_URL}/people/export.csv`} download>↓ Export</a>
               <button className="button button-primary" onClick={() => setModal({ type: "person" })}>＋ Add person</button>
             </div>
           )}
@@ -843,7 +843,7 @@ function ManagementApp() {
           : <ListsPage resources={resources} onNewList={startNewList} />)}
         {page === "workflows" && <WorkflowsPage resources={resources} onNewWorkflow={() => setModal({ type: "resource" })} />}
       </main>
-      {!formDraft && !listDraft && page !== "lists" && page !== "forms" && page !== "axon" && <footer className={`footer${page === "overview" ? " overview-footer" : ""}`}><span>Community People</span><span>People care starts with knowing names.</span></footer>}
+      {!formDraft && !listDraft && page !== "lists" && page !== "forms" && page !== "axon" && <footer className={`footer${page === "overview" ? " overview-footer" : ""}`}><span>{dashboard.organization || "Organization"} People</span><span>People care starts with knowing names.</span></footer>}
 
       {modal?.type === "person" && <PersonModal person={modal.person} onClose={() => setModal(null)} onSubmit={submitPerson} busy={busy} />}
       {modal?.type === "note" && <NoteModal onClose={() => setModal(null)} onSubmit={submitNote} busy={busy} />}
@@ -1422,9 +1422,19 @@ function ChurchCenterPublicFormPage() {
   const [form, setForm] = useState(null);
   const [error, setError] = useState("");
   const [submitMessage, setSubmitMessage] = useState("");
+  const [organizationName, setOrganizationName] = useState("");
 
   useEffect(() => {
-    document.title = "River Jordan Ministries";
+    api("/organization")
+      .then((result) => setOrganizationName(result.name || ""))
+      .catch(() => setOrganizationName(""));
+  }, []);
+
+  useEffect(() => {
+    document.title = organizationName || "Church Center";
+  }, [organizationName]);
+
+  useEffect(() => {
     const previewKey = new URLSearchParams(window.location.search).get("draft");
     if (!previewKey) {
       setError("This form preview link is missing its draft reference.");
@@ -1454,7 +1464,7 @@ function ChurchCenterPublicFormPage() {
 
   return (
     <div className="public-form-page">
-      <ChurchCenterPublicHeader />
+      <ChurchCenterPublicHeader organizationName={organizationName} />
       <main className="public-form-main">
         {error ? <div className="public-form-error" role="alert">{error}</div> : form && <>
           <h1>{form.name || "Untitled Form"}</h1>
@@ -1470,7 +1480,7 @@ function ChurchCenterPublicFormPage() {
           </form>
         </>}
       </main>
-      <ChurchCenterPublicFooter />
+      <ChurchCenterPublicFooter organizationName={organizationName} />
     </div>
   );
 }
@@ -1490,6 +1500,7 @@ function ChurchCenterPublicPage() {
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState("");
   const [loginNotice, setLoginNotice] = useState("");
+  const [organizationName, setOrganizationName] = useState("");
   const pageTitles = {
     announcements: "Announcements",
     give: "Give",
@@ -1500,8 +1511,18 @@ function ChurchCenterPublicPage() {
   };
 
   useEffect(() => {
-    document.title = `${pageTitles[section] || "Church Center"} · River Jordan Ministries`;
-  }, [section]);
+    document.title = organizationName
+      ? `${pageTitles[section] || "Church Center"} · ${organizationName}`
+      : pageTitles[section] || "Church Center";
+  }, [section, organizationName]);
+
+  useEffect(() => {
+    let active = true;
+    api("/organization")
+      .then((result) => active && setOrganizationName(result.name || ""))
+      .catch(() => active && setOrganizationName(""));
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -1646,7 +1667,7 @@ function ChurchCenterPublicPage() {
 
   return (
     <div className="public-form-page">
-      <ChurchCenterPublicHeader activePage={section} user={loginUser} />
+      <ChurchCenterPublicHeader activePage={section} user={loginUser} organizationName={organizationName} />
       {section === "login"
         ? <main className="cc-public-login-main">
           <section className="cc-login-card">
@@ -1746,7 +1767,7 @@ function ChurchCenterPublicPage() {
           />}
           {!pageTitles[section] && <div className="public-form-error" role="alert">This Church Center page is unavailable.</div>}
         </main>}
-      <ChurchCenterPublicFooter />
+      <ChurchCenterPublicFooter organizationName={organizationName} />
     </div>
   );
 }
@@ -1765,7 +1786,7 @@ function PublicEmptyState({ icon, title, message, showEventsBar = false }) {
   </div>;
 }
 
-function ChurchCenterPublicHeader({ activePage = "", user = null }) {
+function ChurchCenterPublicHeader({ activePage = "", user = null, organizationName = "" }) {
   const links = [
     { label: "Announcements", href: "/church-center/announcements", page: "announcements" },
     { label: "Give", href: "/church-center/give", page: "give" },
@@ -1781,7 +1802,7 @@ function ChurchCenterPublicHeader({ activePage = "", user = null }) {
   }
 
   return <header className="public-form-header">
-    <a className="public-form-brand" href="/church-center/announcements">River Jordan Ministries</a>
+    <a className="public-form-brand" href="/church-center/announcements">{organizationName || "Organization"}</a>
     <nav aria-label="Church Center links">
       {links.map(({ label, href, page }) => <a href={href} aria-current={activePage === page ? "page" : undefined} key={href}>{label}</a>)}
     </nav>
@@ -1897,10 +1918,10 @@ function MemberProfilePage({ user, authLoading, authError }) {
   </section>;
 }
 
-function ChurchCenterPublicFooter() {
+function ChurchCenterPublicFooter({ organizationName = "" }) {
   return <footer className="public-form-footer">
     <div><span>Terms of Service</span><span>Privacy Policy</span></div>
-    <div>River Jordan Ministries　|　info@riverjordanministries.com</div>
+    <div>{organizationName || "Organization"}</div>
     <span>Get QR code</span>
   </footer>;
 }
@@ -2150,7 +2171,7 @@ function FormsPage({ forms, spamView, onSpamView, onNewForm, onDuplicateForm, on
       )}
       {selectedForm && <Modal title={selectedForm.name} onClose={() => setSelectedForm(null)}><div className="form-details"><div><small>STATUS</small><span className={`status-pill ${formStatus(selectedForm) === "open" ? "active" : "inactive"}`}>{({ open: "Open", closed: "Closed", archived: "Archived", deleted: "Recently deleted" })[formStatus(selectedForm)]}</span></div><div><small>CATEGORY</small><span>{selectedForm.category || "Uncategorized"}</span></div><div><small>CREATED ON</small><span>{formatDate(selectedForm.created_at)}</span></div><div className="form-details-description"><small>DESCRIPTION</small><p>{selectedForm.description || "No description provided."}</p></div><div className="modal-actions"><button className="button button-quiet" onClick={() => setSelectedForm(null)}>Close</button></div></div></Modal>}
       {helpOpen && <Modal title="About forms" onClose={() => setHelpOpen(false)}><p className="forms-help-copy">This page lets you review form status and details. Submission analytics, saved-form editing, and automation controls are not available in this build yet.</p><div className="modal-actions"><button type="button" className="button button-quiet" onClick={() => setHelpOpen(false)}>Close</button></div></Modal>}
-      <footer className="forms-page-footer"><div className="forms-footer-links"><span>Help Center</span><span>Privacy</span><span>Terms</span></div><div className="forms-footer-brand"><b>community</b> People management</div><div className="forms-footer-account"><span>Admin User</span><span>Account</span></div></footer>
+      <footer className="forms-page-footer"><div className="forms-footer-links"><span>Help Center</span><span>Privacy</span><span>Terms</span></div><div className="forms-footer-brand"><b>People</b> management</div></footer>
       <aside className="forms-utility-rail" aria-hidden="true"><span>⌂</span><span>☷</span><span>✉</span><span>⚙</span></aside>
     </section>
   );
@@ -2207,7 +2228,7 @@ function ListsPage({ resources, onNewList }) {
       <footer className="lists-page-footer">
         <div className="lists-footer-links"><span>Privacy Policy</span><span>Terms of Service</span><span>Help</span></div>
         <span className="lists-footer-brand"><b aria-hidden="true">▣</b> planning center</span>
-        <div className="lists-footer-account"><span>Org Community</span><span>User Admin</span></div>
+        <div className="lists-footer-account"><span>Organization</span><span>Account</span></div>
       </footer>
       <aside className="lists-utility-rail" aria-hidden="true"><span>?</span><span>♧</span><span>▣</span><span>▢</span><span>✣</span></aside>
       {helpOpen && <Modal title="About lists" onClose={() => setHelpOpen(false)}><div className="workflow-help-content"><p>Lists help you find and organize people by combining rules such as demographics, membership, and profile activity. Save a list to reuse it as your community changes.</p><button className="button button-primary" onClick={() => setHelpOpen(false)}>Got it</button></div></Modal>}
@@ -2553,7 +2574,7 @@ function ListBuilder({ draft, onChange, onSave, onCancel, busy }) {
       <footer className="list-builder-page-footer">
         <div className="lists-footer-links"><span>Privacy Policy</span><span>Terms of Service</span><span>Help</span></div>
         <span className="lists-footer-brand"><b aria-hidden="true">▣</b> planning center</span>
-        <div className="lists-footer-account"><span>Org Community</span><span>User Admin</span></div>
+        <div className="lists-footer-account"><span>Organization</span><span>Account</span></div>
       </footer>
       <aside className="list-builder-utility-rail" aria-hidden="true"><span>?</span><span>♧</span><span>▣</span><span>▢</span><span>✣</span></aside>
       {helpOpen && <Modal title="About lists" onClose={() => setHelpOpen(false)}><div className="workflow-help-content"><p>Lists are saved groups of people based on rules you choose. Add one or more rules, then choose whether people must match every rule or any rule. Your list updates as profiles change.</p><button className="button button-primary" onClick={() => setHelpOpen(false)}>Got it</button></div></Modal>}

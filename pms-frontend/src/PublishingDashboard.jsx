@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { api } from "./api.js";
 import "./publishing-dashboard.css";
 
 const products = [
@@ -40,6 +41,15 @@ function PublishingDashboard({ initialDashboardTab = "overview", formPath = "" }
   const [notice, setNotice] = useState("");
   const [startPage, setStartPage] = useState("Me");
   const [clearAnalyticsFilter, setClearAnalyticsFilter] = useState(true);
+  const [organizationName, setOrganizationName] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    api("/organization")
+      .then((result) => active && setOrganizationName(result.name || ""))
+      .catch(() => active && setOrganizationName(""));
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     document.title = section === "Dashboard"
@@ -116,9 +126,9 @@ function PublishingDashboard({ initialDashboardTab = "overview", formPath = "" }
         </nav>
         <div className="pc-account-tools">
           <button type="button" className="pc-search-icon" aria-label="Search" onClick={() => showNotice("Search is not available in this local preview.")}>⌕</button>
-          <button type="button" className="pc-organization-button" onClick={() => toggleMenu("organization")}>River Jordan Ministries⌄</button>
-          <button type="button" className="pc-avatar" aria-label="JK account">JK</button>
-          {menu === "organization" && <div className="pc-account-menu"><strong>River Jordan Ministries</strong><span>Organization settings</span><span>Sign out</span></div>}
+          <button type="button" className="pc-organization-button" onClick={() => toggleMenu("organization")}>{organizationName || "Organization"}⌄</button>
+          <button type="button" className="pc-avatar" aria-label="Account">·</button>
+          {menu === "organization" && <div className="pc-account-menu"><strong>{organizationName || "Organization"}</strong><span>Organization settings</span><span>Sign out</span></div>}
         </div>
       </header>
 
@@ -464,14 +474,16 @@ function MobileAppTab({ onNotice }) {
 }
 
 function SharePopover({ onNotice }) {
+  const publicUrl = `${window.location.origin}/church-center/announcements`;
   return <div className="pc-dropdown pc-share-popover">
-    <div className="pc-share-url"><span>https://river-jordan-ministries-538432.churchcenter.com</span><button aria-label="Copy link" onClick={() => copyUrl("https://river-jordan-ministries-538432.churchcenter.com", onNotice)}>▣</button><button aria-label="Show QR code" onClick={() => onNotice("QR code preview is not available.")}>▦</button><button aria-label="Open link" onClick={() => onNotice("The public Church Center site is not connected.")}>↗</button></div>
+    <div className="pc-share-url"><span>{publicUrl}</span><button aria-label="Copy link" onClick={() => copyUrl(publicUrl, onNotice)}>▣</button><button aria-label="Show QR code" onClick={() => onNotice("QR code preview is not available.")}>▦</button><button aria-label="Open link" onClick={() => window.open(publicUrl, "_blank", "noopener,noreferrer")}>↗</button></div>
     <button className="pc-text-link" onClick={() => onNotice("Create NFC tags with Planning Center Links.")}>Create NFC (tap) tags with Planning Center Links</button>
   </div>;
 }
 
 function ShareUrl({ onNotice }) {
-  return <div className="pc-share-url pc-share-url-full"><span>https://river-jordan-ministries-538432.churchcenter.com/setup</span><button aria-label="Copy setup link" onClick={() => copyUrl("https://river-jordan-ministries-538432.churchcenter.com/setup", onNotice)}>▣</button><button aria-label="Open setup link" onClick={() => onNotice("The public setup page is not connected.")}>↗</button></div>;
+  const setupUrl = `${window.location.origin}/church-center/login`;
+  return <div className="pc-share-url pc-share-url-full"><span>{setupUrl}</span><button aria-label="Copy setup link" onClick={() => copyUrl(setupUrl, onNotice)}>▣</button><button aria-label="Open setup link" onClick={() => window.open(setupUrl, "_blank", "noopener,noreferrer")}>↗</button></div>;
 }
 
 function PeopleSection({ search, onSearch, people: rows, adminFilter, onAdminFilter, menu, onMenu, rowMenu, onRowMenu, onNotice }) {

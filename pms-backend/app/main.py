@@ -1,5 +1,6 @@
 import csv
 import io
+import os
 import re
 from datetime import date, datetime, timezone
 
@@ -122,21 +123,16 @@ def create_contact_rows(db: Session, person: Person, payload):
 
 def default_org(db: Session):
     org = db.get(Organization, ORG_ID)
+    configured_name = os.getenv("PMS_ORGANIZATION_NAME", "").strip()
     if org is None:
-        org = Organization(id=ORG_ID, name="Your Organization")
+        org = Organization(
+            id=ORG_ID,
+            name=configured_name,
+        )
         db.add(org)
         db.flush()
-    for kind, values in {
-        "membership_type": ["Member", "Visitor", "Regular attender"],
-        "marital_status": ["Single", "Married", "Widowed"],
-    }.items():
-        for value in values:
-            ensure_option(db, kind, value)
-    if not db.scalar(select(NoteCategory).where(NoteCategory.organization_id == ORG_ID)):
-        db.add_all([
-            NoteCategory(organization_id=ORG_ID, name="General"),
-            NoteCategory(organization_id=ORG_ID, name="Pastoral care"),
-        ])
+    elif configured_name:
+        org.name = configured_name
     db.commit()
     return org
 
@@ -187,6 +183,15 @@ def initialize_database():
 @app.get("/api/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/api/organization")
+def organization(db: Session = Depends(get_db)):
+    org = db.get(Organization, ORG_ID)
+    return {
+        "name": org.name if org else "",
+        "time_zone": org.time_zone if org else "",
+    }
 
 
 @staff_api.get("/api/dashboard")

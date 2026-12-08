@@ -760,12 +760,13 @@ function ManagementApp() {
         {error && <div className="alert" role="alert"><span>!</span>{error}<button onClick={() => setError("")}>×</button></div>}
         {loading && <div className="loading-bar" aria-label="Loading" />}
 
-        {page === "stepstone" && (stepstonePortalUrl
-          ? <iframe className="portal-module-frame" title="Stepstone House portal" src={stepstonePortalUrl} />
-          : <section className="portal-module-unconfigured" role="status">
-            <h2>Stepstone House is not configured</h2>
-            <p>Set <code>VITE_STEPSTONE_PORTAL_URL</code> to the Stepstone House address, then rebuild or restart the PMS frontend.</p>
-          </section>)}
+        {page === "stepstone" && <section className="stepstone-portal-card">
+          <img className="stepstone-portal-logo" src="/stepstone-house-logo.png" alt="Stepstone House" />
+          <p>Open the Stepstone House staff portal to manage residents, houses, beds, fees, and your team.</p>
+          {stepstonePortalUrl
+            ? <a className="button button-primary" href={stepstonePortalUrl} target="_blank" rel="noopener noreferrer">Open Stepstone House</a>
+            : <p className="stepstone-portal-error" role="alert">Stepstone House is not configured. Set <code>VITE_STEPSTONE_PORTAL_URL</code> and restart the frontend.</p>}
+        </section>}
         {page === "overview" && <Overview dashboard={dashboard} onPerson={(id) => { setPage("people"); setPersonId(id); }} onAddPerson={() => { setPage("people"); setPersonId(null); setModal({ type: "person" }); }} onHouseholds={() => { setPage("people"); setPersonId(null); setPeopleTab("households"); }} onWorkflows={() => goTo("workflows")} />}
         {page === "people" && !person && (
           <section className="directory-panel">

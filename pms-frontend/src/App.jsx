@@ -8,6 +8,7 @@ const navigation = [
   { id: "workflows", label: "Workflows", glyph: "⇢" },
   { id: "forms", label: "Forms", glyph: "▤" },
   { id: "people", label: "People", glyph: "♧" },
+  { id: "access", label: "Staff access", glyph: "♙" },
   { id: "stepstone", label: "Stepstone House", glyph: "⌂" },
 ];
 
@@ -709,6 +710,7 @@ function ManagementApp() {
     if (person) return `${person.membership_type || "Person"} · ${person.status}`;
     if (page === "people") return peopleTab === "people" ? "Manage the people in your community." : "Keep families and household members together.";
     if (page === "overview") return "A quick look at your community.";
+    if (page === "access") return "Invite and manage people who can use the staff app.";
     if (page === "stepstone") return "Open Stepstone House from your dashboard.";
     return page === "lists" ? "Build and save groups of people." : page === "forms" ? "Collect information from your community." : "Guide people through important next steps.";
   }, [page, peopleTab, person]);
@@ -836,6 +838,7 @@ function ManagementApp() {
           </section>
         )}
         {page === "people" && person && <PersonProfile person={person} activeTab={profileTab} onTab={setProfileTab} onEdit={() => setModal({ type: "person", person })} onAddNote={() => setModal({ type: "note" })} onArchive={archivePerson} busy={busy} />}
+        {page === "access" && <StaffAccessPage />}
         {page === "forms" && (formDraft
           ? <FormBuilder draft={formDraft} onChange={setFormDraft} onSave={saveFormDraft} onCancel={cancelFormBuilder} onDelete={deleteFormDraft} onPreparePreview={prepareChurchCenterPreview} busy={busy} />
           : <FormsPage forms={resources} spamView={formsSpamView} onSpamView={setFormsSpamView} onNewForm={startNewForm} onDuplicateForm={duplicateForm} onStatusChange={changeFormStatus} />)}
@@ -852,6 +855,227 @@ function ManagementApp() {
       {modal?.type === "resource" && <ResourceModal page={page} onClose={() => setModal(null)} onSubmit={submitResource} busy={busy} />}
       {notice && <div className="toast" role="status">✓ {notice}</div>}
     </div>
+  );
+}
+
+function StaffAccessPage() {
+  const [admins, setAdmins] = useState([]);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [showInitialPassword, setShowInitialPassword] = useState(false);
+  const [editingAdmin, setEditingAdmin] = useState(null);
+  const [editedPassword, setEditedPassword] = useState("");
+  const [showEditedPassword, setShowEditedPassword] = useState(false);
+  const [loadingAdmins, setLoadingAdmins] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const refreshAdmins = useCallback(async () => {
+    const result = await api("/admins");
+    if (!Array.isArray(result)) throw new Error("The administrator list response was invalid.");
+    setAdmins(result);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    api("/admins")
+      .then((result) => {
+        if (!Array.isArray(result)) throw new Error("The administrator list response was invalid.");
+        if (active) setAdmins(result);
+      })
+      .catch((reason) => { if (active) setError(reason.message); })
+      .finally(() => { if (active) setLoadingAdmins(false); });
+    return () => { active = false; };
+  }, []);
+
+  async function addAdmin(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const created = await api("/admins", {
+        method: "POST",
+        body: jsonBody({ email, password: password || null }),
+      });
+      setEmail("");
+      setPassword("");
+      await refreshAdmins();
+      setNotice(password
+        ? `${created.email} now has staff access and an initial password. Share it securely; they can reset it using the link below.`
+        : `${created.email} now has staff access. Send them a password setup link below.`);
+    } catch (reason) {
+      setError(reason.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendSetupLink(adminEmail) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await api("/auth/email/request", {
+        method: "POST",
+        body: jsonBody({ email: adminEmail }),
+      });
+      setNotice(result.delivery_mode === "console"
+        ? `The password setup/reset link for ${adminEmail} was printed in the backend terminal.`
+        : `A password setup/reset link was sent to ${adminEmail}. It expires in 10 minutes.`);
+    } catch (reason) {
+      setError(reason.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeAdmin(admin) {
+    if (!window.confirm(`Remove staff access for ${admin.email}?`)) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await api(`/admins/${admin.id}`, { method: "DELETE" });
+      await refreshAdmins();
+      setNotice(`Staff access was removed for ${admin.email}.`);
+    } catch (reason) {
+      setError(reason.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveAdminPassword(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await api(`/admins/${editingAdmin.id}/password`, {
+        method: "PATCH",
+        body: jsonBody({ password: editedPassword }),
+      });
+      setNotice(`Password updated for ${editingAdmin.email}.`);
+      setEditingAdmin(null);
+      setEditedPassword("");
+      setShowEditedPassword(false);
+    } catch (reason) {
+      setError(reason.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="staff-access-page">
+      {error && <div className="alert" role="alert"><span>!</span>{error}<button type="button" onClick={() => setError("")}>×</button></div>}
+      {notice && <div className="staff-access-notice" role="status">{notice}</div>}
+      <div className="card staff-access-card">
+        <h2>Add a staff administrator</h2>
+        <p>Set an initial password here, or leave it blank so they can choose one from an email link. To reset a password later, send them another link below.</p>
+        <form className="staff-admin-form" onSubmit={addAdmin}>
+          <label>Email address
+            <input
+              id="staff-admin-email"
+              type="email"
+              autoComplete="email"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              placeholder="name@example.com"
+              required
+            />
+          </label>
+          <PasswordField
+            id="staff-admin-password"
+            label="Initial password (optional)"
+            value={password}
+            onChange={setPassword}
+            visible={showInitialPassword}
+            onToggle={() => setShowInitialPassword((visible) => !visible)}
+            placeholder="At least 10 characters"
+          />
+          <button className="button button-primary" type="submit" disabled={busy}>
+            {busy ? "Saving…" : "Add administrator"}
+          </button>
+        </form>
+      </div>
+      {editingAdmin && <div className="card staff-access-card">
+        <h2>Set a new password for {editingAdmin.email}</h2>
+        <p>Saved passwords can’t be displayed. Choose a new password here; it will be stored as a hash.</p>
+        <form className="staff-admin-form" onSubmit={saveAdminPassword}>
+          <PasswordField
+            id="staff-admin-password-edit"
+            label="New password"
+            value={editedPassword}
+            onChange={setEditedPassword}
+            visible={showEditedPassword}
+            onToggle={() => setShowEditedPassword((visible) => !visible)}
+            placeholder="At least 10 characters"
+            required
+          />
+          <button className="button button-primary" type="submit" disabled={busy}>
+            {busy ? "Saving…" : "Save password"}
+          </button>
+          <button className="button button-outline" type="button" disabled={busy} onClick={() => { setEditingAdmin(null); setEditedPassword(""); }}>
+            Cancel
+          </button>
+        </form>
+      </div>}
+      <div className="directory-panel staff-admin-list">
+        <div className="directory-count">{admins.length} {admins.length === 1 ? "administrator" : "administrators"}</div>
+        {loadingAdmins
+          ? <div className="empty-state"><p>Loading administrator access…</p></div>
+          : admins.length === 0
+            ? <div className="empty-state"><h3>No administrators found</h3><p>Add an administrator above to grant access to the staff app.</p></div>
+            : <div className="table-scroll">
+              <table className="staff-admin-table">
+                <thead><tr><th>Email</th><th>Managed in</th><th>Account setup</th><th>Password</th><th>Access</th></tr></thead>
+                <tbody>
+                  {admins.map((admin) => (
+                    <tr key={`${admin.source}-${admin.id || admin.email}`}>
+                      <td>{admin.email}</td>
+                      <td>{admin.source === "dashboard" ? "Dashboard" : "Server environment"}</td>
+                      <td><button className="button button-outline" type="button" disabled={busy} onClick={() => sendSetupLink(admin.email)}>Send set/reset link</button></td>
+                      <td>{admin.source === "dashboard"
+                        ? <button className="button button-outline" type="button" disabled={busy} onClick={() => { setEditingAdmin(admin); setEditedPassword(""); setShowEditedPassword(false); }}>Edit password</button>
+                        : <span className="staff-admin-locked">Use reset link</span>}</td>
+                      <td>{admin.source === "dashboard"
+                        ? <button className="button button-quiet staff-admin-remove" type="button" disabled={busy} onClick={() => removeAdmin(admin)}>Remove</button>
+                        : <span className="staff-admin-locked">Manage on server</span>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>}
+      </div>
+      <p className="staff-access-help">For security, saved passwords can’t be revealed. The Show button only displays a password while you enter it. Use <strong>Edit password</strong> to replace one, or send a set/reset link. Server-environment administrators can only be changed on the server.</p>
+    </section>
+  );
+}
+
+function PasswordField({ id, label, value, onChange, visible, onToggle, placeholder, required = false }) {
+  return (
+    <label className="staff-password-field" htmlFor={id}>
+      {label}
+      <span className="staff-password-input-wrap">
+        <input
+          id={id}
+          type={visible ? "text" : "password"}
+          autoComplete="new-password"
+          minLength={10}
+          maxLength={128}
+          required={required}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          placeholder={placeholder}
+        />
+        <button type="button" onClick={onToggle} aria-label={`${visible ? "Hide" : "Show"} ${label.toLowerCase()}`}>
+          {visible ? "Hide" : "Show"}
+        </button>
+      </span>
+    </label>
   );
 }
 

@@ -35,8 +35,9 @@ from app.auth import (
     setup_password_with_link as complete_password_setup_link,
 )
 from app.database import Base
+from app.main import create_admin, delete_admin, list_admins, update_admin_password
 from app.models import AuthUser, Email, EmailLoginChallenge, EmailLoginLink, Organization, Person
-from app.schemas import EmailLoginRequest, PasswordLoginRequest, PasswordSetupLinkRequest, PasswordSetupRequest
+from app.schemas import AdminEmailCreate, AdminPasswordUpdate, EmailLoginRequest, PasswordLoginRequest, PasswordSetupLinkRequest, PasswordSetupRequest
 
 
 class EmailLoginTests(unittest.TestCase):
@@ -469,17 +470,17 @@ class EmailLoginTests(unittest.TestCase):
             "person_id": None,
             "role": "admin",
         })
-        require_admin(authenticated_request, get_current_auth_user(authenticated_request, self.db))
+        require_admin(authenticated_request, get_current_auth_user(authenticated_request, self.db), self.db)
 
     def test_admin_access_comes_only_from_the_server_allowlist(self):
         user = AuthUser(email="member@example.com", person_id=self.person.id)
         request = self.make_request("/api/admin")
         os.environ["PMS_ADMIN_EMAILS"] = " MEMBER@example.com, admin@example.com "
         self.assertEqual(admin_email_allowlist(), {"member@example.com", "admin@example.com"})
-        require_admin(request, user)
+        require_admin(request, user, self.db)
         os.environ["PMS_ADMIN_EMAILS"] = "other@example.com"
         with self.assertRaises(HTTPException) as raised:
-            require_admin(request, user)
+            require_admin(request, user, self.db)
         self.assertEqual(raised.exception.status_code, 403)
 
     def test_local_any_credentials_mode_creates_a_local_admin_session(self):
@@ -507,7 +508,88 @@ class EmailLoginTests(unittest.TestCase):
             headers=[(b"cookie", f"{SESSION_COOKIE}={cookie_value}".encode())],
         )
         self.assertTrue(get_auth_session(authenticated_request, self.db)["authenticated"])
-        require_admin(authenticated_request, get_current_auth_user(authenticated_request, self.db))
+        require_admin(authenticated_request, get_current_auth_user(authenticated_request, self.db), self.db)
+
+    def test_dashboard_added_admin_can_set_password_and_sign_in_without_a_people_record(self):
+        os.environ["PMS_ADMIN_EMAILS"] = "bootstrap@example.com"
+        creator = AuthUser(email="bootstrap@example.com", person_id=None)
+        created = create_admin(
+            AdminEmailCreate(email="staff@example.com"),
+            creator,
+            self.db,
+        )
+        self.assertEqual(created["email"], "staff@example.com")
+        self.assertEqual(created["source"], "dashboard")
+        self.assertEqual(
+            {admin["email"] for admin in list_admins(self.db)},
+            {"bootstrap@example.com", "staff@example.com"},
+        )
+
+        with patch("app.auth.send_password_setup_link") as send_email:
+            self.request_magic_link("staff@example.com")
+        token = self.token_from_sent_link(send_email)
+        setup_result, _ = self.set_password_from_link(token)
+        self.assertEqual(setup_result["user"]["role"], "admin")
+        user = self.db.scalar(select(AuthUser).where(AuthUser.email == "staff@example.com"))
+        assert user is not None
+        require_admin(self.make_request("/api/admins"), user, self.db)
+
+        delete_admin(created["id"], creator, self.db)
+        self.assertEqual(
+            {admin["email"] for admin in list_admins(self.db)},
+            {"bootstrap@example.com"},
+        )
+        with self.assertRaises(HTTPException) as raised:
+            require_admin(self.make_request("/api/admins"), user, self.db)
+        self.assertEqual(raised.exception.status_code, 403)
+
+        os.environ["PMS_ADMIN_EMAILS"] = ""
+        solo_admin = create_admin(
+            AdminEmailCreate(email="solo@example.com"),
+            creator,
+            self.db,
+        )
+        with self.assertRaises(HTTPException) as raised:
+            delete_admin(solo_admin["id"], AuthUser(email="solo@example.com"), self.db)
+        self.assertEqual(raised.exception.status_code, 409)
+
+    def test_dashboard_admin_initial_password_is_hashed_and_usable(self):
+        os.environ["PMS_ADMIN_EMAILS"] = "bootstrap@example.com"
+        created = create_admin(
+            AdminEmailCreate(
+                email="initial-password@example.com",
+                password="Initial-Password-42",
+            ),
+            AuthUser(email="bootstrap@example.com"),
+            self.db,
+        )
+        user = self.db.scalar(
+            select(AuthUser).where(AuthUser.email == "initial-password@example.com")
+        )
+        assert user is not None
+        self.assertNotEqual(user.password_hash, "Initial-Password-42")
+        self.assertTrue(_verify_password("Initial-Password-42", user.password_hash))
+        self.assertNotIn("password", created)
+
+        updated = update_admin_password(
+            created["id"],
+            AdminPasswordUpdate(password="Updated-Password-43"),
+            self.db,
+        )
+        self.assertNotIn("password", updated)
+        self.assertFalse(_verify_password("Initial-Password-42", user.password_hash))
+        self.assertTrue(_verify_password("Updated-Password-43", user.password_hash))
+
+        result = login_with_password(
+            PasswordLoginRequest(
+                email="initial-password@example.com",
+                password="Updated-Password-43",
+            ),
+            self.make_request("/api/auth/password/login"),
+            Response(),
+            self.db,
+        )
+        self.assertEqual(result["user"]["role"], "admin")
 
     def test_local_any_credentials_mode_rejects_non_local_requests(self):
         os.environ["PMS_AUTH_ALLOW_ANY_CREDENTIALS_LOCAL"] = "true"

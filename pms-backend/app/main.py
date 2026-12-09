@@ -10,10 +10,13 @@ from sqlalchemy import and_, func, inspect, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from .database import Base, SessionLocal, engine, get_db
-from .auth import require_admin, router as auth_router
+from .auth import _hash_password, admin_email_allowlist, get_current_auth_user, require_admin, router as auth_router
 from .member import router as member_router
 from .models import (
+    AdminEmail,
     Address,
+    AuthUser,
+    AuthUser,
     Email,
     Form,
     FormField,
@@ -29,6 +32,8 @@ from .models import (
     Workflow,
 )
 from .schemas import (
+    AdminEmailCreate,
+    AdminPasswordUpdate,
     HouseholdCreate,
     FormCreate,
     FormStatusUpdate,
@@ -926,6 +931,103 @@ def export_people(db: Session = Depends(get_db)):
         media_type="text/csv",
         headers={"Content-Disposition": 'attachment; filename="people.csv"'},
     )
+
+
+@staff_api.get("/api/admins")
+def list_admins(db: Session = Depends(get_db)):
+    environment_emails = {
+        email.strip().lower()
+        for email in os.getenv("PMS_ADMIN_EMAILS", "").split(",")
+        if email.strip()
+    }
+    database_admins = db.scalars(select(AdminEmail).order_by(func.lower(AdminEmail.email))).all()
+    admins = [
+        {
+            "id": None,
+            "email": email,
+            "source": "environment",
+            "created_at": None,
+        }
+        for email in sorted(environment_emails)
+    ]
+    admins.extend(
+        {
+            "id": admin.id,
+            "email": admin.email,
+            "source": "dashboard",
+            "created_at": admin.created_at,
+        }
+        for admin in database_admins
+        if admin.email.lower() not in environment_emails
+    )
+    return admins
+
+
+@staff_api.post("/api/admins", status_code=201)
+def create_admin(
+    payload: AdminEmailCreate,
+    request_user: AuthUser = Depends(get_current_auth_user),
+    db: Session = Depends(get_db),
+):
+    email = str(payload.email).strip().lower()
+    if email in admin_email_allowlist(db):
+        raise HTTPException(status_code=409, detail="This email already has administrator access.")
+    admin = AdminEmail(email=email, created_by=request_user.email.lower())
+    db.add(admin)
+    if payload.password:
+        user = db.scalar(select(AuthUser).where(func.lower(AuthUser.email) == email))
+        if user is None:
+            user = AuthUser(email=email, person_id=None)
+            db.add(user)
+        user.password_hash = _hash_password(payload.password)
+    db.commit()
+    db.refresh(admin)
+    return {
+        "id": admin.id,
+        "email": admin.email,
+        "source": "dashboard",
+        "created_at": admin.created_at,
+    }
+
+
+@staff_api.delete("/api/admins/{admin_id:int}", status_code=204)
+def delete_admin(
+    admin_id: int,
+    request_user: AuthUser = Depends(get_current_auth_user),
+    db: Session = Depends(get_db),
+):
+    admin = db.get(AdminEmail, admin_id)
+    if admin is None:
+        raise HTTPException(status_code=404, detail="Dashboard-managed administrator not found.")
+    if admin.email.lower() not in {
+        email.strip().lower()
+        for email in os.getenv("PMS_ADMIN_EMAILS", "").split(",")
+        if email.strip()
+    } and len(admin_email_allowlist(db)) <= 1:
+        raise HTTPException(status_code=409, detail="At least one administrator must remain.")
+    if admin.email.lower() == request_user.email.lower() and len(admin_email_allowlist(db)) <= 1:
+        raise HTTPException(status_code=409, detail="You cannot remove your own only administrator access.")
+    db.delete(admin)
+    db.commit()
+    return Response(status_code=204)
+
+
+@staff_api.patch("/api/admins/{admin_id:int}/password")
+def update_admin_password(
+    admin_id: int,
+    payload: AdminPasswordUpdate,
+    db: Session = Depends(get_db),
+):
+    admin = db.get(AdminEmail, admin_id)
+    if admin is None:
+        raise HTTPException(status_code=404, detail="Dashboard-managed administrator not found.")
+    user = db.scalar(select(AuthUser).where(func.lower(AuthUser.email) == admin.email.lower()))
+    if user is None:
+        user = AuthUser(email=admin.email, person_id=None)
+        db.add(user)
+    user.password_hash = _hash_password(payload.password)
+    db.commit()
+    return {"detail": "Administrator password updated."}
 
 
 app.include_router(staff_api)

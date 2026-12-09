@@ -135,6 +135,15 @@ class EmailLoginRequest(BaseModel):
     email: EmailStr
 
 
+class AdminEmailCreate(BaseModel):
+    email: EmailStr
+    password: str | None = Field(default=None, min_length=10, max_length=128)
+
+
+class AdminPasswordUpdate(BaseModel):
+    password: str = Field(min_length=10, max_length=128)
+
+
 class PasswordSetupLinkRequest(BaseModel):
     token: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
     password: str = Field(min_length=10, max_length=128)

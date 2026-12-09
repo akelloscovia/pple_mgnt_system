@@ -20,7 +20,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from .database import get_db
-from .models import AuthUser, Email, EmailLoginChallenge, EmailLoginLink, Person
+from .models import AdminEmail, AuthUser, Email, EmailLoginChallenge, EmailLoginLink, Person
 from .schemas import EmailLoginRequest, PasswordLoginRequest, PasswordSetupLinkRequest, PasswordSetupRequest
 
 
@@ -170,12 +170,15 @@ def read_session_token(token: str, secret: bytes, now: datetime | None = None) -
         return None
 
 
-def admin_email_allowlist() -> set[str]:
-    return {
+def admin_email_allowlist(db: Session | None = None) -> set[str]:
+    emails = {
         email.strip().lower()
         for email in os.getenv("PMS_ADMIN_EMAILS", "").split(",")
         if email.strip()
     }
+    if db is not None:
+        emails.update(email.lower() for email in db.scalars(select(AdminEmail.email)))
+    return emails
 
 
 def _is_loopback_host(host: str | None) -> bool:
@@ -208,12 +211,13 @@ def _local_any_credentials_allowed(request: Request) -> bool:
 def auth_user_summary(
     user: AuthUser,
     request: Request | None = None,
+    db: Session | None = None,
 ) -> dict[str, str | int | None]:
     is_local_admin = request is not None and _local_any_credentials_allowed(request)
     return {
         "email": user.email,
         "person_id": user.person_id,
-        "role": "admin" if is_local_admin or user.email.lower() in admin_email_allowlist() else "member",
+        "role": "admin" if is_local_admin or user.email.lower() in admin_email_allowlist(db) else "member",
     }
 
 
@@ -236,7 +240,7 @@ def _auth_user_has_access(user: AuthUser, db: Session) -> bool:
     if user.password_hash is None:
         return False
     if user.person_id is None:
-        return user.email.lower() in admin_email_allowlist()
+        return user.email.lower() in admin_email_allowlist(db)
     person = db.get(Person, user.person_id)
     if person is None or person.deleted_at is not None:
         return False
@@ -276,8 +280,12 @@ def get_current_auth_user(
     return user
 
 
-def require_admin(request: Request, user: AuthUser = Depends(get_current_auth_user)) -> None:
-    if user.email.lower() not in admin_email_allowlist() and not _local_any_credentials_allowed(request):
+def require_admin(
+    request: Request,
+    user: AuthUser = Depends(get_current_auth_user),
+    db: Session = Depends(get_db),
+) -> None:
+    if user.email.lower() not in admin_email_allowlist(db) and not _local_any_credentials_allowed(request):
         raise HTTPException(status_code=403, detail="Staff access is not enabled for this account.")
 
 
@@ -346,7 +354,7 @@ def request_email_code(payload: EmailLoginRequest, db: Session = Depends(get_db)
     mail_settings = _smtp_settings() if delivery_mode == "smtp" else None
     email = str(payload.email).strip().lower()
     person_id = _person_id_for_email(db, email)
-    if person_id is None and email not in admin_email_allowlist():
+    if person_id is None and email not in admin_email_allowlist(db):
         return {
             "detail": "If this address can receive email, a verification code has been sent.",
             "delivery_mode": delivery_mode,
@@ -408,7 +416,7 @@ def request_email_link(payload: EmailLoginRequest, db: Session = Depends(get_db)
     mail_settings = _smtp_settings() if delivery_mode == "smtp" else None
     email = str(payload.email).strip().lower()
     person_id = _person_id_for_email(db, email)
-    if person_id is None and email not in admin_email_allowlist():
+    if person_id is None and email not in admin_email_allowlist(db):
         return {
             "detail": "If this address can receive email, a password setup link has been sent.",
             "delivery_mode": delivery_mode,
@@ -488,7 +496,7 @@ def setup_password_with_link(
 
     email = login_link.email
     person_id = _person_id_for_email(db, email)
-    is_admin = email in admin_email_allowlist()
+    is_admin = email in admin_email_allowlist(db)
     if person_id is None and not is_admin:
         login_link.consumed_at = now
         db.commit()
@@ -547,7 +555,7 @@ def setup_password_with_link(
         samesite="lax",
         path="/",
     )
-    return {"authenticated": True, "user": auth_user_summary(user, request)}
+    return {"authenticated": True, "user": auth_user_summary(user, request, db)}
 
 
 @router.post("/auth/password/login")
@@ -584,7 +592,7 @@ def login_with_password(
         samesite="lax",
         path="/",
     )
-    return {"authenticated": True, "user": auth_user_summary(user, request)}
+    return {"authenticated": True, "user": auth_user_summary(user, request, db)}
 
 
 @router.post("/auth/password/setup-code")
@@ -597,7 +605,7 @@ def setup_password(
     secret = _auth_secret()
     email = str(payload.email).strip().lower()
     person_id = _person_id_for_email(db, email)
-    if person_id is None and email not in admin_email_allowlist():
+    if person_id is None and email not in admin_email_allowlist(db):
         raise HTTPException(status_code=400, detail="The verification code is invalid or expired.")
     now = _utcnow()
     challenge = db.scalar(
@@ -671,7 +679,7 @@ def setup_password(
         samesite="lax",
         path="/",
     )
-    return {"authenticated": True, "user": auth_user_summary(user, request)}
+    return {"authenticated": True, "user": auth_user_summary(user, request, db)}
 
 
 @router.get("/auth/me")
@@ -679,7 +687,7 @@ def get_auth_session(request: Request, db: Session = Depends(get_db)):
     user = _auth_user_from_request(request, db)
     if user is None:
         return {"authenticated": False}
-    return {"authenticated": True, "user": auth_user_summary(user, request)}
+    return {"authenticated": True, "user": auth_user_summary(user, request, db)}
 
 
 @router.post("/auth/logout")
